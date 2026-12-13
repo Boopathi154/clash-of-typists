@@ -1,11 +1,15 @@
 package com.clashoftypists.engine.racer;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class HumanRacer implements Racer {
 
     private final String id;
     private final String displayName;
     private final String avatarId;
     private final RacerEffects effects = new RacerEffects();
+    private final List<GhostStep> ghostSteps = new ArrayList<>();
 
     private int currentWordIndex = 0;
     private int completedChars = 0;
@@ -29,11 +33,16 @@ public class HumanRacer implements Racer {
         currentWordIndex++;
         completedChars += wordLength + 1;
         totalTypos += Math.max(0, typos);
+        ghostSteps.add(new GhostStep(wordIndex, serverElapsedMs));
 
         if (currentWordIndex >= totalWords) {
             finishTimeMs = Math.max(1L, serverElapsedMs);
         }
         return true;
+    }
+
+    public synchronized List<GhostStep> ghostTimeline() {
+        return List.copyOf(ghostSteps);
     }
 
     @Override

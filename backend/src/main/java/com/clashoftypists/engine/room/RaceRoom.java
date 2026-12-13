@@ -3,6 +3,7 @@ package com.clashoftypists.engine.room;
 import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.racer.BotRacer;
+import com.clashoftypists.engine.racer.GhostRacer;
 import com.clashoftypists.engine.racer.HumanRacer;
 import com.clashoftypists.engine.racer.PowerUpType;
 import com.clashoftypists.engine.racer.Racer;
@@ -23,6 +24,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class RaceRoom {
@@ -45,6 +47,7 @@ public class RaceRoom {
     private final Passage passage;
     private final ScheduledExecutorService scheduler;
     private final Consumer<WsEnvelope> broadcaster;
+    private final BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted;
 
     private final Map<String, Racer> racers = new ConcurrentHashMap<>();
     private final Set<String> connectedHumans = ConcurrentHashMap.newKeySet();
@@ -63,7 +66,8 @@ public class RaceRoom {
             int trackId,
             Passage passage,
             ScheduledExecutorService scheduler,
-            Consumer<WsEnvelope> broadcaster
+            Consumer<WsEnvelope> broadcaster,
+            BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted
     ) {
         this.roomCode = roomCode;
         this.mode = mode;
@@ -73,6 +77,7 @@ public class RaceRoom {
         this.passage = passage;
         this.scheduler = scheduler;
         this.broadcaster = broadcaster;
+        this.onRaceCompleted = onRaceCompleted;
     }
 
     public synchronized boolean canAcceptQuickPlay(String requestedMode, boolean requestedSabotage) {
@@ -121,6 +126,31 @@ public class RaceRoom {
         return null;
     }
 
+    public synchronized String addGhost(String requesterId, GhostRacer ghost, boolean broadcast) {
+        if (state != RoomState.WAITING) {
+            return "Cannot add a ghost after the race has started";
+        }
+        if (requesterId != null && !requesterId.equals(hostId)) {
+            return "Only the room host can add a ghost";
+        }
+        if (racers.size() >= MAX_PLAYERS) {
+            return "Room is full";
+        }
+        boolean alreadyHasGhost = racers.values().stream().anyMatch(r -> r.type() == RacerType.GHOST);
+        if (alreadyHasGhost) {
+            return "A record ghost is already in this room";
+        }
+
+        racers.put(ghost.id(), ghost);
+        if (broadcast) {
+            broadcaster.accept(new WsEnvelope(
+                    "ROSTER_UPDATED",
+                    new ServerEvents.RosterUpdated(roomCode, hostId, buildSnapshots(0L))
+            ));
+        }
+        return null;
+    }
+
     private void spawnBot(BotPersonality requestedPersonality) {
         int index = botCounter.getAndIncrement();
         BotPersonality[] values = BotPersonality.values();
@@ -130,7 +160,8 @@ public class RaceRoom {
 
         String botId = "bot_" + UUID.randomUUID().toString().substring(0, 6);
         String botName = personality.baseName() + " #" + (index + 1);
-        BotRacer bot = new BotRacer(botId, botName, personality, passage.words(), sabotageEnabled);
+        boolean isCodeMode = "CODE".equalsIgnoreCase(mode);
+        BotRacer bot = new BotRacer(botId, botName, personality, passage.words(), sabotageEnabled, isCodeMode);
         racers.put(botId, bot);
     }
 
@@ -297,7 +328,7 @@ public class RaceRoom {
         }
 
         Racer attacker = racers.get(requesterId);
-        if (attacker == null || attacker.isFinished()) {
+        if (attacker == null || attacker.isFinished() || attacker.type() == RacerType.GHOST) {
             return "Cannot use power-up right now";
         }
 
@@ -352,7 +383,7 @@ public class RaceRoom {
 
     private Racer selectTarget(Racer attacker, PowerUpType powerUp, long elapsedMs) {
         List<Racer> activeSorted = sortRacers(elapsedMs).stream()
-                .filter(r -> !r.isFinished())
+                .filter(r -> !r.isFinished() && r.type() != RacerType.GHOST)
                 .toList();
 
         if (activeSorted.size() <= 1) {
@@ -360,7 +391,6 @@ public class RaceRoom {
         }
 
         if (powerUp == PowerUpType.FREEZE) {
-            // Freeze the current #1 leader (or #2 if the attacker is leading)
             for (Racer candidate : activeSorted) {
                 if (!candidate.id().equals(attacker.id())) {
                     return candidate;
@@ -369,7 +399,6 @@ public class RaceRoom {
             return null;
         }
 
-        // GLITCH targets the racer directly ahead (or closest chaser if attacker is #1)
         int attackerIdx = -1;
         for (int i = 0; i < activeSorted.size(); i++) {
             if (activeSorted.get(i).id().equals(attacker.id())) {
@@ -396,12 +425,13 @@ public class RaceRoom {
                 racer.onTick(elapsedMs, totalWords);
             }
 
+            // Lowered bot firing rate (5% per 150ms tick) so bots don't chain-freeze players
             if (sabotageEnabled) {
                 for (Racer racer : racers.values()) {
                     if (racer.type() == RacerType.BOT
                             && !racer.isFinished()
                             && racer.effects().heldPowerUp() != null
-                            && ThreadLocalRandom.current().nextDouble() < 0.14) {
+                            && ThreadLocalRandom.current().nextDouble() < 0.05) {
                         usePowerUp(racer.id());
                     }
                 }
@@ -424,6 +454,17 @@ public class RaceRoom {
         }
         state = RoomState.FINISHED;
         cancelActiveTask();
+
+        // Persist finished human runs before broadcasting RACE_FINISHED so rematch ghosts & leaderboards update immediately
+        if (onRaceCompleted != null) {
+            List<HumanRacer> finishedHumans = racers.values().stream()
+                    .filter(r -> r instanceof HumanRacer && r.isFinished())
+                    .map(r -> (HumanRacer) r)
+                    .toList();
+            if (!finishedHumans.isEmpty()) {
+                onRaceCompleted.accept(this, finishedHumans);
+            }
+        }
 
         long elapsedMs = (raceStartEpochMs > 0) ? (System.currentTimeMillis() - raceStartEpochMs) : 0L;
         List<ServerEvents.RacerSnapshot> finalResults = buildSnapshots(elapsedMs);

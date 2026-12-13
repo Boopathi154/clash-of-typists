@@ -1,9 +1,9 @@
 package com.clashoftypists.engine.racer;
 
 public enum BotPersonality {
-    STEADY("SteadyBot", 52, 68, "bot_steady"),
-    SPRINTER("TurboBot", 64, 82, "bot_sprinter"),
-    FINISHER("ClutchBot", 56, 74, "bot_finisher");
+    STEADY("SteadyBot", 34, 46, "bot_steady"),
+    SPRINTER("TurboBot", 42, 56, "bot_sprinter"),
+    FINISHER("ClutchBot", 38, 52, "bot_finisher");
 
     private final String baseName;
     private final int minWpm;

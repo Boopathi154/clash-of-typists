@@ -2,6 +2,7 @@ package com.clashoftypists.engine.room;
 
 import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.engine.passage.PassageBank;
+import com.clashoftypists.persistence.RacePersistenceService;
 import com.clashoftypists.ws.dto.WsEnvelope;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
@@ -24,16 +25,26 @@ public class RoomManager {
     private final PassageBank passageBank = new PassageBank();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4);
     private final Object quickPlayLock = new Object();
+    private final RacePersistenceService persistenceService;
+
+    public RoomManager(RacePersistenceService persistenceService) {
+        this.persistenceService = persistenceService;
+    }
 
     public RaceRoom createRoom(
             String mode,
             boolean sabotageEnabled,
             boolean publicRoom,
+            Integer requestedPassageId,
             BiConsumer<String, WsEnvelope> broadcaster
     ) {
-        String normalizedMode = normalizeMode(mode);
+        Passage selected = (requestedPassageId != null)
+                ? passageBank.findById(requestedPassageId)
+                : null;
+        String normalizedMode = (selected != null) ? selected.mode() : normalizeMode(mode);
+        Passage passage = (selected != null) ? selected : passageBank.randomForMode(normalizedMode);
+
         String code = generateUniqueCode();
-        Passage passage = passageBank.randomForMode(normalizedMode);
         int trackId = ThreadLocalRandom.current().nextInt(1, 6);
 
         RaceRoom room = new RaceRoom(
@@ -44,7 +55,8 @@ public class RoomManager {
                 trackId,
                 passage,
                 scheduler,
-                envelope -> broadcaster.accept(code, envelope)
+                envelope -> broadcaster.accept(code, envelope),
+                persistenceService::saveCompletedHumans
         );
         rooms.put(code, room);
         return room;
@@ -69,7 +81,7 @@ public class RoomManager {
                 }
             }
 
-            RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, broadcaster);
+            RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, null, broadcaster);
             created.addHuman(playerId, displayName, avatarId);
             return new QuickPlayJoin(created, true);
         }

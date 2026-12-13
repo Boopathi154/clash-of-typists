@@ -82,4 +82,10 @@ public class PassageBank {
         List<Passage> pool = matching.isEmpty() ? passages : matching;
         return pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
     }
+    public Passage findById(int id) {
+        return passages.stream()
+                .filter(p -> p.id() == id)
+                .findFirst()
+                .orElse(null);
+    }
 }

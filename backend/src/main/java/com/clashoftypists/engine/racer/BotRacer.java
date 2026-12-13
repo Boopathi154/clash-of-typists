@@ -5,12 +5,15 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class BotRacer implements Racer {
 
+    private static final double CODE_MODE_MULTIPLIER = 0.70;
+
     private final String id;
     private final String displayName;
     private final String avatarId;
     private final BotPersonality personality;
     private final List<String> passageWords;
     private final boolean sabotageEnabled;
+    private final boolean codeMode;
     private final double baseTargetWpm;
     private final double phaseOffset;
     private final RacerEffects effects = new RacerEffects();
@@ -27,7 +30,8 @@ public class BotRacer implements Racer {
             String displayName,
             BotPersonality personality,
             List<String> passageWords,
-            boolean sabotageEnabled
+            boolean sabotageEnabled,
+            boolean codeMode
     ) {
         this.id = id;
         this.displayName = displayName;
@@ -35,6 +39,7 @@ public class BotRacer implements Racer {
         this.personality = personality;
         this.passageWords = passageWords;
         this.sabotageEnabled = sabotageEnabled;
+        this.codeMode = codeMode;
         this.baseTargetWpm = ThreadLocalRandom.current().nextInt(personality.minWpm(), personality.maxWpm() + 1);
         this.phaseOffset = ThreadLocalRandom.current().nextDouble(0, Math.PI * 2);
     }
@@ -53,13 +58,14 @@ public class BotRacer implements Racer {
 
         PowerUpType debuff = effects.activeDebuff(elapsedMs);
         if (debuff == PowerUpType.FREEZE) {
-            return; // Frozen solid; lastTickMs already updated so no speed burst on thaw
+            return;
         }
 
+        // Higher typo chances break bot streaks naturally and keep accuracy human-like
         double stumbleChance = switch (personality) {
-            case STEADY -> 0.03;
-            case SPRINTER -> 0.09;
-            case FINISHER -> 0.05;
+            case STEADY -> 0.09;
+            case SPRINTER -> 0.16;
+            case FINISHER -> 0.11;
         };
         if (ThreadLocalRandom.current().nextDouble() < stumbleChance) {
             totalTypos++;
@@ -70,15 +76,18 @@ public class BotRacer implements Racer {
         double progress = (double) currentWordIndex / totalWords;
         double paceMultiplier = switch (personality) {
             case STEADY -> 1.0 + 0.05 * Math.sin((elapsedMs / 1800.0) + phaseOffset);
-            case SPRINTER -> progress < 0.45 ? 1.24 : (progress < 0.80 ? 0.84 : 1.00);
-            case FINISHER -> progress < 0.55 ? 0.82 : 1.30;
+            case SPRINTER -> progress < 0.45 ? 1.18 : (progress < 0.80 ? 0.84 : 0.98);
+            case FINISHER -> progress < 0.55 ? 0.82 : 1.20;
         };
 
+        if (codeMode) {
+            paceMultiplier *= CODE_MODE_MULTIPLIER;
+        }
         if (debuff == PowerUpType.GLITCH) {
             paceMultiplier *= 0.55;
         }
 
-        double effectiveWpm = Math.max(15.0, baseTargetWpm * paceMultiplier);
+        double effectiveWpm = Math.max(12.0, baseTargetWpm * paceMultiplier);
         double charsPerMs = (effectiveWpm * 5.0) / 60_000.0;
         charBucket += charsPerMs * dtMs;
 

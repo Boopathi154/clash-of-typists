@@ -50,9 +50,12 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
     bucketCounts[key] = (bucketCounts[key] || 0) + 1;
   });
 
+  // Draw ghosts underneath live racers, and your own PFP on top
   const orderedRacers = [...racers].sort((a, b) => {
     if (a.id === playerId) return 1;
     if (b.id === playerId) return -1;
+    if (a.type === "GHOST" && b.type !== "GHOST") return -1;
+    if (b.type === "GHOST" && a.type !== "GHOST") return 1;
     return (a.progress || 0) - (b.progress || 0);
   });
 
@@ -135,11 +138,18 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
 
             const avatar = getAvatar(r.avatarId);
             const isMe = r.id === playerId;
+            const isGhost = r.type === "GHOST";
             const isFrozen = r.activeDebuff === "FREEZE" && (r.debuffRemainingMs || 0) > 0;
             const isGlitched = r.activeDebuff === "GLITCH" && (r.debuffRemainingMs || 0) > 0;
             const hasShield = (r.shieldRemainingMs || 0) > 0;
 
-            let ringColor = isMe ? "#4ade80" : r.rank === 1 ? "#fbbf24" : avatar.color;
+            let ringColor = isGhost
+              ? "#cbd5e1"
+              : isMe
+              ? "#4ade80"
+              : r.rank === 1
+              ? "#fbbf24"
+              : avatar.color;
             if (isFrozen) ringColor = "#67e8f9";
             else if (isGlitched) ringColor = "#e879f9";
 
@@ -150,7 +160,10 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
               <g
                 key={r.id}
                 className="minimap-pin"
-                style={{ transform: `translate(${x}px, ${y}px)` }}
+                style={{
+                  transform: `translate(${x}px, ${y}px)`,
+                  opacity: isGhost ? 0.68 : 1,
+                }}
               >
                 <title>
                   #{r.rank} {r.displayName} ({r.wpm} WPM)
@@ -169,6 +182,7 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
                   fill={isFrozen ? "#083344" : avatar.bg}
                   stroke={ringColor}
                   strokeWidth={isMe ? 3 : 2}
+                  strokeDasharray={isGhost ? "3 2" : undefined}
                 />
                 <text x="0" y="5" textAnchor="middle" fontSize={isMe ? "14" : "12"}>
                   {isFrozen ? "❄️" : avatar.icon}

@@ -343,6 +343,120 @@ button.bot-btn:hover:not(:disabled) {
   background: #3730a3;
 }
 
+button.ghost-btn {
+  background: #1e293b;
+  border: 1px dashed #cbd5e1;
+  color: #e2e8f0;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+}
+
+button.ghost-btn:hover:not(:disabled) {
+  background: #334155;
+}
+
+button.mini-btn {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  background: #1e293b;
+  border: 1px solid #475569;
+  color: #e2e8f0;
+}
+
+button.mini-btn:hover:not(:disabled) {
+  background: #334155;
+  border-color: #38bdf8;
+}
+
+/* Lobby Leaderboard & Personal Stats */
+.stats-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.stats-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.stats-tab {
+  background: #0f172a;
+  color: #94a3b8;
+  border: 1px solid #334155;
+  padding: 7px 14px;
+  font-size: 0.85rem;
+}
+
+.stats-tab.active {
+  background: #0c4a6e;
+  color: #f8fafc;
+  border-color: #38bdf8;
+}
+
+.filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-pill {
+  background: #0f172a;
+  color: #94a3b8;
+  border: 1px solid #334155;
+  padding: 5px 10px;
+  font-size: 0.76rem;
+  border-radius: 999px;
+}
+
+.filter-pill.active {
+  background: #1e293b;
+  color: #38bdf8;
+  border-color: #38bdf8;
+}
+
+.profile-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.stat-tile {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.stat-tile-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.stat-tile-value {
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: #38bdf8;
+  margin-top: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.empty-stats {
+  text-align: center;
+  padding: 20px 12px;
+  color: #94a3b8;
+  font-size: 0.9rem;
+  background: #0f172a;
+  border: 1px dashed #334155;
+  border-radius: 10px;
+}
+
 .race-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 265px;
@@ -404,6 +518,12 @@ button.bot-btn:hover:not(:disabled) {
   border-color: #38bdf8;
 }
 
+.racer-row.ghost {
+  border-style: dashed;
+  border-color: #64748b;
+  opacity: 0.82;
+}
+
 .racer-meta {
   display: flex;
   justify-content: space-between;
@@ -434,6 +554,12 @@ button.bot-btn:hover:not(:disabled) {
 .badge.bot {
   color: #c4b5fd;
   border-color: #6d28d9;
+}
+
+.badge.ghost {
+  color: #e2e8f0;
+  border-color: #94a3b8;
+  border-style: dashed;
 }
 
 .badge.public {
@@ -491,6 +617,10 @@ button.bot-btn:hover:not(:disabled) {
 
 .racer-row.bot .progress-fill {
   background: linear-gradient(90deg, #6d28d9, #a78bfa);
+}
+
+.racer-row.ghost .progress-fill {
+  background: linear-gradient(90deg, #64748b, #cbd5e1);
 }
 
 /* Sabotage HUD & Live Feed */
@@ -617,6 +747,7 @@ button.bot-btn:hover:not(:disabled) {
 
 .passage-stage {
   position: relative;
+  cursor: text;
 }
 
 @keyframes glitchJitter {
@@ -679,8 +810,8 @@ button.bot-btn:hover:not(:disabled) {
 
 .countdown-box {
   text-align: center;
-  padding: 22px;
-  font-size: 3.2rem;
+  padding: 16px;
+  font-size: 2.6rem;
   font-weight: 900;
   color: #fbbf24;
 }
@@ -804,12 +935,12 @@ button.bot-btn:hover:not(:disabled) {
   text-align: left;
   padding: 10px 12px;
   border-bottom: 1px solid #334155;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
 }
 
 .results-table th {
   color: #94a3b8;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   text-transform: uppercase;
 }
 
@@ -862,6 +993,10 @@ button.bot-btn:hover:not(:disabled) {
 
   .minimap-svg {
     max-height: 360px;
+  }
+
+  .profile-summary {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 

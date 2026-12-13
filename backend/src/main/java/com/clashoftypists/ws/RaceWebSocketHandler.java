@@ -1,8 +1,10 @@
 package com.clashoftypists.ws;
 
 import com.clashoftypists.engine.racer.BotPersonality;
+import com.clashoftypists.engine.racer.GhostRacer;
 import com.clashoftypists.engine.room.RaceRoom;
 import com.clashoftypists.engine.room.RoomManager;
+import com.clashoftypists.persistence.RacePersistenceService;
 import com.clashoftypists.ws.dto.ClientEvents;
 import com.clashoftypists.ws.dto.ServerEvents;
 import com.clashoftypists.ws.dto.WsEnvelope;
@@ -15,6 +17,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.Optional;
 import java.util.UUID;
 
 @Component
@@ -22,13 +25,19 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
 
     private final RoomManager roomManager;
     private final SessionRegistry sessionRegistry;
+    private final RacePersistenceService persistenceService;
     private final JsonMapper jsonMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
             .build();
 
-    public RaceWebSocketHandler(RoomManager roomManager, SessionRegistry sessionRegistry) {
+    public RaceWebSocketHandler(
+            RoomManager roomManager,
+            SessionRegistry sessionRegistry,
+            RacePersistenceService persistenceService
+    ) {
         this.roomManager = roomManager;
         this.sessionRegistry = sessionRegistry;
+        this.persistenceService = persistenceService;
     }
 
     @Override
@@ -55,6 +64,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 case "JOIN_ROOM" -> handleJoinRoom(session, payloadNode);
                 case "QUICK_PLAY" -> handleQuickPlay(session, payloadNode);
                 case "ADD_BOT" -> handleAddBot(session, payloadNode);
+                case "ADD_GHOST" -> handleAddGhost(session);
                 case "LEAVE_ROOM" -> detachFromPreviousRoom(session.getId());
                 case "START_RACE" -> handleStartRace(session);
                 case "WORD_CHECKPOINT" -> handleWordCheckpoint(session, payloadNode);
@@ -69,7 +79,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
-                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false);
+                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false);
 
         detachFromPreviousRoom(session.getId());
 
@@ -77,10 +87,21 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         String displayName = sanitizeName(req.displayName(), playerId);
         String avatarId = sanitizeAvatar(req.avatarId());
 
-        RaceRoom room = roomManager.createRoom(req.mode(), req.sabotageEnabled(), false, sessionRegistry::broadcastToRoom);
+        RaceRoom room = roomManager.createRoom(
+                req.mode(),
+                req.sabotageEnabled(),
+                false,
+                req.passageId(),
+                sessionRegistry::broadcastToRoom
+        );
         room.addHuman(playerId, displayName, avatarId);
-        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
 
+        if (req.spawnRecordGhost()) {
+            persistenceService.loadRecordGhost(room.passage())
+                    .ifPresent(ghost -> room.addGhost(null, ghost, false));
+        }
+
+        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
         sendRoomJoined(session, room, playerId);
     }
 
@@ -175,6 +196,35 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         String error = room.addBot(binding.playerId(), personality);
         if (error != null) {
             sendError(session, "ADD_BOT_FAILED", error);
+        }
+    }
+
+    private void handleAddGhost(WebSocketSession session) {
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) {
+            sendError(session, "NOT_IN_ROOM", "Join or create a room first");
+            return;
+        }
+
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) {
+            sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
+            return;
+        }
+
+        Optional<GhostRacer> maybeGhost = persistenceService.loadRecordGhost(room.passage());
+        if (maybeGhost.isEmpty()) {
+            sendError(
+                    session,
+                    "NO_GHOST_YET",
+                    "No ghost recorded for \"" + room.passage().title() + "\" yet — finish one race to set the record!"
+            );
+            return;
+        }
+
+        String error = room.addGhost(binding.playerId(), maybeGhost.get(), true);
+        if (error != null) {
+            sendError(session, "ADD_GHOST_FAILED", error);
         }
     }
 

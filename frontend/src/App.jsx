@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RaceMinimap from "./components/RaceMinimap";
 import { PLAYER_AVATARS, getAvatar } from "./data/avatars";
 
+const API_BASE = "http://localhost:8080";
 const WS_URL = "ws://localhost:8080/ws/race";
 
 const POWERUP_META = {
@@ -14,7 +15,6 @@ function isIdentChar(ch) {
   return /[A-Za-z0-9_$]/.test(ch);
 }
 
-// In Code Mode, spaces are optional whenever either side of the boundary is an operator/bracket/symbol
 function canSkipSpaceAfter(passage, lineEndIndices, idx) {
   if (!passage || passage.mode !== "CODE") return false;
   const words = passage.words || [];
@@ -104,6 +104,13 @@ export default function App() {
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
 
+  // Lobby stats state
+  const [statsTab, setStatsTab] = useState("LEADERBOARD"); // LEADERBOARD | PROFILE
+  const [lbFilter, setLbFilter] = useState("ALL");
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [playerProfile, setPlayerProfile] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+
   // Room & race state
   const [phase, setPhase] = useState("LOBBY");
   const [roomCode, setRoomCode] = useState("");
@@ -128,6 +135,42 @@ export default function App() {
     () => buildCodeLines(passage),
     [passage]
   );
+
+  const fetchStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const lbRes = await fetch(
+        `${API_BASE}/api/stats/leaderboard?mode=${encodeURIComponent(lbFilter)}`
+      );
+      if (lbRes.ok) {
+        setLeaderboard(await lbRes.json());
+      }
+
+      const trimmedName = displayName.trim();
+      if (trimmedName) {
+        const profRes = await fetch(
+          `${API_BASE}/api/stats/player/${encodeURIComponent(trimmedName)}`
+        );
+        if (profRes.ok) {
+          setPlayerProfile(await profRes.json());
+        }
+      } else {
+        setPlayerProfile(null);
+      }
+    } catch {
+      // Silently ignore while backend is restarting
+    } finally {
+      setStatsLoading(false);
+    }
+  }, [lbFilter, displayName]);
+
+  useEffect(() => {
+    if (phase !== "LOBBY" || !connected) return;
+    const timer = setTimeout(() => {
+      fetchStats();
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [phase, connected, fetchStats]);
 
   useEffect(() => {
     const ws = new WebSocket(WS_URL);
@@ -198,7 +241,6 @@ export default function App() {
           setMatchmaking(null);
           setCountdown(null);
           setPhase("RACING");
-          setTimeout(() => inputRef.current?.focus(), 0);
           break;
 
         case "TICK_SNAPSHOT":
@@ -249,6 +291,15 @@ export default function App() {
   const heldPowerUp = myRacer?.heldPowerUp || null;
   const cleanStreak = myRacer?.cleanStreak || 0;
 
+  // Guaranteed cursor auto-focus after React unlocks the input on RACE_STARTED or FREEZE thaw
+  useEffect(() => {
+    if (phase !== "RACING" || localFinished || isFrozen) return;
+    const rafId = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [phase, localFinished, isFrozen]);
+
   function sendEvent(type, payload = {}) {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -275,6 +326,20 @@ export default function App() {
       avatarId,
       mode,
       sabotageEnabled: lobbySabotage,
+      passageId: null,
+      spawnRecordGhost: false,
+    });
+  }
+
+  function handleGhostChallenge(targetPassageId, targetMode, sabotageOn) {
+    setError("");
+    sendEvent("CREATE_ROOM", {
+      displayName: displayName.trim(),
+      avatarId,
+      mode: targetMode || mode,
+      sabotageEnabled: Boolean(sabotageOn),
+      passageId: targetPassageId,
+      spawnRecordGhost: true,
     });
   }
 
@@ -293,6 +358,11 @@ export default function App() {
 
   function handleAddBot(personality) {
     sendEvent("ADD_BOT", { personality });
+  }
+
+  function handleAddGhost() {
+    setError("");
+    sendEvent("ADD_GHOST", {});
   }
 
   function handleStartRace() {
@@ -453,6 +523,7 @@ export default function App() {
   const isHost = playerId && playerId === hostId;
   const isCodeMode = passage?.mode === "CODE";
   const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
+  const roomHasGhost = racers.some((r) => r.type === "GHOST");
 
   return (
     <div className="app">
@@ -466,114 +537,286 @@ export default function App() {
       {error && <div className="error-banner">{error}</div>}
 
       {phase === "LOBBY" && (
-        <div className="card">
-          <div className="field-row">
-            <div className="field">
-              <label>Display Name</label>
-              <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                maxLength={24}
-                placeholder="Your racer name"
-              />
-            </div>
-            <div className="field">
-              <label>Mode</label>
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="ENGLISH">English Passage</option>
-                <option value="CODE">Developer Code Mode (Auto-Indent)</option>
-              </select>
-            </div>
-          </div>
-
-          <div
-            role="switch"
-            aria-checked={lobbySabotage}
-            tabIndex={0}
-            className={`chaos-toggle ${lobbySabotage ? "active" : ""}`}
-            onClick={() => setLobbySabotage((v) => !v)}
-            onKeyDown={(e) => {
-              if (e.key === " " || e.key === "Enter") {
-                e.preventDefault();
-                setLobbySabotage((v) => !v);
-              }
-            }}
-          >
-            <div>
-              <div className="chaos-toggle-title">
-                ⚡ Chaos Mode (Sabotage Power-Ups)
+        <>
+          <div className="card">
+            <div className="field-row">
+              <div className="field">
+                <label>Display Name</label>
+                <input
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  maxLength={24}
+                  placeholder="Your racer name"
+                />
               </div>
-              <div className="chaos-toggle-sub">
-                4 clean words in a row charges GLITCH, FREEZE, or SHIELD. Fire with Tab.
+              <div className="field">
+                <label>Mode</label>
+                <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                  <option value="ENGLISH">English Passage</option>
+                  <option value="CODE">Developer Code Mode (Auto-Indent)</option>
+                </select>
               </div>
             </div>
-            <span className="chaos-switch">{lobbySabotage ? "ON" : "OFF"}</span>
-          </div>
 
-          <div className="avatar-picker">
-            <span className="avatar-picker-label">Choose Racer Avatar</span>
-            <div className="avatar-grid">
-              {PLAYER_AVATARS.map((av) => (
-                <button
-                  key={av.id}
-                  type="button"
-                  className={`avatar-option ${avatarId === av.id ? "selected" : ""}`}
-                  onClick={() => setAvatarId(av.id)}
-                >
-                  <span
-                    className="avatar-badge"
-                    style={{ background: av.bg, borderColor: av.color }}
+            <div
+              role="switch"
+              aria-checked={lobbySabotage}
+              tabIndex={0}
+              className={`chaos-toggle ${lobbySabotage ? "active" : ""}`}
+              onClick={() => setLobbySabotage((v) => !v)}
+              onKeyDown={(e) => {
+                if (e.key === " " || e.key === "Enter") {
+                  e.preventDefault();
+                  setLobbySabotage((v) => !v);
+                }
+              }}
+            >
+              <div>
+                <div className="chaos-toggle-title">
+                  ⚡ Chaos Mode (Sabotage Power-Ups)
+                </div>
+                <div className="chaos-toggle-sub">
+                  4 clean words in a row charges GLITCH, FREEZE, or SHIELD. Fire with Tab.
+                </div>
+              </div>
+              <span className="chaos-switch">{lobbySabotage ? "ON" : "OFF"}</span>
+            </div>
+
+            <div className="avatar-picker">
+              <span className="avatar-picker-label">Choose Racer Avatar</span>
+              <div className="avatar-grid">
+                {PLAYER_AVATARS.map((av) => (
+                  <button
+                    key={av.id}
+                    type="button"
+                    className={`avatar-option ${avatarId === av.id ? "selected" : ""}`}
+                    onClick={() => setAvatarId(av.id)}
                   >
-                    {av.icon}
-                  </span>
-                  <span>{av.label}</span>
+                    <span
+                      className="avatar-badge"
+                      style={{ background: av.bg, borderColor: av.color }}
+                    >
+                      {av.icon}
+                    </span>
+                    <span>{av.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="quickplay-box">
+              <div>
+                <h3>Quick Play Matchmaking</h3>
+                <p>
+                  Scans 5 seconds for live racers in {mode} mode
+                  {lobbySabotage ? " (Chaos ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
+                </p>
+              </div>
+              <button className="accent" onClick={handleQuickPlay} disabled={!connected}>
+                Quick Play
+              </button>
+            </div>
+
+            <div className="actions-grid">
+              <div className="subcard">
+                <h3>Host a Private Room</h3>
+                <p style={{ color: "#94a3b8", fontSize: "0.88rem" }}>
+                  Invite friends with a 6-letter code, add AI bots, or race a saved Record Ghost.
+                </p>
+                <button onClick={handleCreateRoom} disabled={!connected}>
+                  Create Private Room
                 </button>
-              ))}
+              </div>
+
+              <div className="subcard">
+                <h3>Join Existing Room</h3>
+                <input
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  maxLength={6}
+                  placeholder="Enter 6-char code"
+                />
+                <button
+                  className="secondary"
+                  onClick={handleJoinRoom}
+                  disabled={!connected}
+                >
+                  Join Room
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="quickplay-box">
-            <div>
-              <h3>Quick Play Matchmaking</h3>
-              <p>
-                Scans 5 seconds for live racers in {mode} mode
-                {lobbySabotage ? " (Chaos ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
-              </p>
-            </div>
-            <button className="accent" onClick={handleQuickPlay} disabled={!connected}>
-              Quick Play
-            </button>
-          </div>
+          <div className="card">
+            <div className="stats-header">
+              <div className="stats-tabs">
+                <button
+                  type="button"
+                  className={`stats-tab ${statsTab === "LEADERBOARD" ? "active" : ""}`}
+                  onClick={() => setStatsTab("LEADERBOARD")}
+                >
+                  🏆 Global Leaderboard
+                </button>
+                <button
+                  type="button"
+                  className={`stats-tab ${statsTab === "PROFILE" ? "active" : ""}`}
+                  onClick={() => setStatsTab("PROFILE")}
+                >
+                  📊 My Stats ({displayName.trim() || "Guest"})
+                </button>
+              </div>
 
-          <div className="actions-grid">
-            <div className="subcard">
-              <h3>Host a Private Room</h3>
-              <p style={{ color: "#94a3b8", fontSize: "0.88rem" }}>
-                Invite friends with a 6-letter code or add custom AI bots manually.
-              </p>
-              <button onClick={handleCreateRoom} disabled={!connected}>
-                Create Private Room
-              </button>
+              <div className="filter-pills">
+                {statsTab === "LEADERBOARD" &&
+                  ["ALL", "ENGLISH", "CODE"].map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={`filter-pill ${lbFilter === f ? "active" : ""}`}
+                      onClick={() => setLbFilter(f)}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={fetchStats}
+                  disabled={statsLoading || !connected}
+                >
+                  {statsLoading ? "..." : "Refresh"}
+                </button>
+              </div>
             </div>
 
-            <div className="subcard">
-              <h3>Join Existing Room</h3>
-              <input
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                maxLength={6}
-                placeholder="Enter 6-char code"
-              />
-              <button
-                className="secondary"
-                onClick={handleJoinRoom}
-                disabled={!connected}
-              >
-                Join Room
-              </button>
-            </div>
+            {statsTab === "LEADERBOARD" ? (
+              leaderboard.length === 0 ? (
+                <div className="empty-stats">
+                  No saved races yet — finish your first race to claim #1 and record a playable Ghost!
+                </div>
+              ) : (
+                <table className="results-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Racer</th>
+                      <th>Passage</th>
+                      <th>WPM</th>
+                      <th>Acc</th>
+                      <th>Time</th>
+                      <th>Ghost</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {leaderboard.map((entry, idx) => {
+                      const av = getAvatar(entry.avatarId);
+                      return (
+                        <tr key={entry.id}>
+                          <td>#{idx + 1}</td>
+                          <td>
+                            <span style={{ marginRight: "6px" }}>{av.icon}</span>
+                            {entry.displayName}
+                          </td>
+                          <td>
+                            {entry.passageTitle}{" "}
+                            <span className="badge">{entry.mode}</span>
+                            {entry.sabotageEnabled && (
+                              <span className="badge chaos" style={{ marginLeft: "4px" }}>
+                                CHAOS
+                              </span>
+                            )}
+                          </td>
+                          <td>{entry.wpm} WPM</td>
+                          <td>{entry.accuracy}%</td>
+                          <td>{(entry.finishTimeMs / 1000).toFixed(2)}s</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="mini-btn"
+                              disabled={!connected}
+                              onClick={() =>
+                                handleGhostChallenge(
+                                  entry.passageId,
+                                  entry.mode,
+                                  false
+                                )
+                              }
+                            >
+                              👻 Race
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )
+            ) : !playerProfile || playerProfile.totalRaces === 0 ? (
+              <div className="empty-stats">
+                No saved runs for <strong>{displayName.trim() || "this name"}</strong> yet. Keep the same Display Name across races to track your personal bests!
+              </div>
+            ) : (
+              <>
+                <div className="profile-summary">
+                  <div className="stat-tile">
+                    <div className="stat-tile-label">Recent Races</div>
+                    <div className="stat-tile-value">{playerProfile.totalRaces}</div>
+                  </div>
+                  <div className="stat-tile">
+                    <div className="stat-tile-label">Best WPM</div>
+                    <div className="stat-tile-value">{playerProfile.bestWpm}</div>
+                  </div>
+                  <div className="stat-tile">
+                    <div className="stat-tile-label">Avg WPM</div>
+                    <div className="stat-tile-value">{playerProfile.avgWpm}</div>
+                  </div>
+                  <div className="stat-tile">
+                    <div className="stat-tile-label">Avg Accuracy</div>
+                    <div className="stat-tile-value">{playerProfile.avgAccuracy}%</div>
+                  </div>
+                </div>
+
+                <table className="results-table">
+                  <thead>
+                    <tr>
+                      <th>Passage</th>
+                      <th>Mode</th>
+                      <th>WPM</th>
+                      <th>Accuracy</th>
+                      <th>Time</th>
+                      <th>Rematch</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {playerProfile.recentRuns.map((run) => (
+                      <tr key={run.id}>
+                        <td>{run.passageTitle}</td>
+                        <td>
+                          <span className="badge">{run.mode}</span>
+                        </td>
+                        <td>{run.wpm} WPM</td>
+                        <td>{run.accuracy}%</td>
+                        <td>{(run.finishTimeMs / 1000).toFixed(2)}s</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="mini-btn"
+                            disabled={!connected}
+                            onClick={() =>
+                              handleGhostChallenge(run.passageId, run.mode, false)
+                            }
+                          >
+                            👻 Ghost
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
           </div>
-        </div>
+        </>
       )}
 
       {phase !== "LOBBY" && (
@@ -634,7 +877,7 @@ export default function App() {
               {phase === "WAITING" && !publicRoom && isHost && (
                 <div className="bot-controls">
                   <span className="bot-controls-label">
-                    Add AI Bot ({racers.length}/6):
+                    Add Racers ({racers.length}/6):
                   </span>
                   <button
                     className="bot-btn"
@@ -657,6 +900,13 @@ export default function App() {
                   >
                     + 🎯 ClutchBot
                   </button>
+                  <button
+                    className="ghost-btn"
+                    onClick={handleAddGhost}
+                    disabled={racers.length >= 6 || roomHasGhost}
+                  >
+                    {roomHasGhost ? "👻 Ghost Ready" : "+ 👻 Record Ghost"}
+                  </button>
                 </div>
               )}
             </div>
@@ -668,6 +918,7 @@ export default function App() {
                     const av = getAvatar(r.avatarId);
                     const isMe = r.id === playerId;
                     const isBot = r.type === "BOT";
+                    const isGhost = r.type === "GHOST";
                     const racerShield = (r.shieldRemainingMs || 0) > 0;
                     const racerDebuff =
                       (r.debuffRemainingMs || 0) > 0 ? r.activeDebuff : null;
@@ -675,7 +926,9 @@ export default function App() {
                     return (
                       <div
                         key={r.id}
-                        className={`racer-row ${isMe ? "me" : ""} ${isBot ? "bot" : ""}`}
+                        className={`racer-row ${isMe ? "me" : ""} ${isBot ? "bot" : ""} ${
+                          isGhost ? "ghost" : ""
+                        }`}
                       >
                         <div className="racer-meta">
                           <div className="racer-name">
@@ -689,6 +942,7 @@ export default function App() {
                             <span>{r.displayName}</span>
                             {isMe && <span className="badge">YOU</span>}
                             {isBot && <span className="badge bot">AI BOT</span>}
+                            {isGhost && <span className="badge ghost">GHOST</span>}
                             {!publicRoom && r.id === hostId && (
                               <span className="badge">HOST</span>
                             )}
@@ -731,179 +985,185 @@ export default function App() {
               <div className="card countdown-box">Starting in {countdown}...</div>
             )}
 
-            {(phase === "WAITING" || phase === "RACING") && passage && (
-              <div
-                className={`card typing-card ${hasShield ? "shield-active" : ""} ${
-                  isFrozen ? "freeze-active" : ""
-                } ${isGlitched ? "glitch-active" : ""}`}
-              >
-                {phase === "RACING" && roomSabotage && (
-                  <div className="sabotage-hud">
-                    <div className="streak-group">
-                      <span className="streak-label">Streak</span>
-                      <div className="streak-pips">
-                        {[0, 1, 2, 3].map((pip) => (
-                          <span
-                            key={pip}
-                            className={`streak-pip ${
-                              heldPowerUp || pip < cleanStreak ? "filled" : ""
-                            }`}
-                          />
-                        ))}
-                      </div>
-                      {hasShield && (
-                        <span className="badge shield">
-                          🛡️ {(myRacer.shieldRemainingMs / 1000).toFixed(1)}s
-                        </span>
-                      )}
-                      {isGlitched && (
-                        <span className="badge glitch">
-                          👾 GLITCH {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      className={`powerup-btn ${heldPowerUp ? "ready" : ""}`}
-                      onClick={handleUsePowerUp}
-                      disabled={!heldPowerUp || localFinished}
-                    >
-                      {powerUpInfo
-                        ? `${powerUpInfo.icon} Fire ${powerUpInfo.label} [Tab]`
-                        : "4 Clean Words → Power-Up"}
-                    </button>
-                  </div>
-                )}
-
-                {sabotageFeed.length > 0 && (
-                  <div className="sabotage-feed">
-                    {sabotageFeed.map((item) => (
-                      <div key={item.id} className={`feed-item ${item.kind}`}>
-                        {item.text}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
+            {(phase === "WAITING" || phase === "COUNTDOWN" || phase === "RACING") &&
+              passage && (
                 <div
-                  style={{
-                    color: "#94a3b8",
-                    fontSize: "0.85rem",
-                    marginBottom: "10px",
-                  }}
+                  className={`card typing-card ${hasShield ? "shield-active" : ""} ${
+                    isFrozen ? "freeze-active" : ""
+                  } ${isGlitched ? "glitch-active" : ""}`}
                 >
-                  Passage: <strong>{passage.title}</strong> ({words.length} tokens)
-                </div>
-
-                <div className={`passage-stage ${isGlitched ? "glitched" : ""}`}>
-                  {isFrozen && (
-                    <div className="freeze-overlay">
-                      <div className="freeze-overlay-title">❄️ KEYBOARD FROZEN</div>
-                      <div className="freeze-overlay-sub">
-                        Thawing in {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s...
-                      </div>
-                    </div>
-                  )}
-
-                  {isCodeMode ? (
-                    <div className="code-editor-box">
-                      {codeLines.map((line) => {
-                        const hasActive = line.tokens.some(
-                          (t) => t.wordIndex === currentWordIndex
-                        );
-                        return (
-                          <div
-                            key={line.lineNum}
-                            className={`code-line ${hasActive ? "active-line" : ""}`}
-                          >
-                            <span className="line-num">{line.lineNum}</span>
-                            {line.indent && (
-                              <span className="code-indent">{line.indent}</span>
-                            )}
-                            <span>
-                              {line.tokens.map((tok) => {
-                                let cls = "word upcoming";
-                                if (tok.wordIndex < currentWordIndex) cls = "word done";
-                                else if (tok.wordIndex === currentWordIndex) {
-                                  cls = isCurrentInputWrong
-                                    ? "word active wrong"
-                                    : "word active";
-                                }
-                                const showEnter =
-                                  tok.wordIndex === currentWordIndex &&
-                                  lineEndIndices.has(tok.wordIndex);
-                                return (
-                                  <span key={tok.wordIndex} className={cls}>
-                                    {tok.text}
-                                    {showEnter && (
-                                      <span className="enter-hint">↵</span>
-                                    )}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="passage-box">
-                      {words.map((word, idx) => {
-                        let cls = "word upcoming";
-                        if (idx < currentWordIndex) cls = "word done";
-                        else if (idx === currentWordIndex) {
-                          cls = isCurrentInputWrong
-                            ? "word active wrong"
-                            : "word active";
-                        }
-                        return (
-                          <span key={idx} className={cls}>
-                            {word}
+                  {phase === "RACING" && roomSabotage && (
+                    <div className="sabotage-hud">
+                      <div className="streak-group">
+                        <span className="streak-label">Streak</span>
+                        <div className="streak-pips">
+                          {[0, 1, 2, 3].map((pip) => (
+                            <span
+                              key={pip}
+                              className={`streak-pip ${
+                                heldPowerUp || pip < cleanStreak ? "filled" : ""
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        {hasShield && (
+                          <span className="badge shield">
+                            🛡️ {(myRacer.shieldRemainingMs / 1000).toFixed(1)}s
                           </span>
-                        );
-                      })}
+                        )}
+                        {isGlitched && (
+                          <span className="badge glitch">
+                            👾 GLITCH {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className={`powerup-btn ${heldPowerUp ? "ready" : ""}`}
+                        onClick={handleUsePowerUp}
+                        disabled={!heldPowerUp || localFinished}
+                      >
+                        {powerUpInfo
+                          ? `${powerUpInfo.icon} Fire ${powerUpInfo.label} [Tab]`
+                          : "4 Clean Words → Power-Up"}
+                      </button>
+                    </div>
+                  )}
+
+                  {sabotageFeed.length > 0 && (
+                    <div className="sabotage-feed">
+                      {sabotageFeed.map((item) => (
+                        <div key={item.id} className={`feed-item ${item.kind}`}>
+                          {item.text}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      color: "#94a3b8",
+                      fontSize: "0.85rem",
+                      marginBottom: "10px",
+                    }}
+                  >
+                    Passage: <strong>{passage.title}</strong> ({words.length} tokens)
+                  </div>
+
+                  <div
+                    className={`passage-stage ${isGlitched ? "glitched" : ""}`}
+                    onClick={() => inputRef.current?.focus()}
+                  >
+                    {isFrozen && (
+                      <div className="freeze-overlay">
+                        <div className="freeze-overlay-title">❄️ KEYBOARD FROZEN</div>
+                        <div className="freeze-overlay-sub">
+                          Thawing in {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s...
+                        </div>
+                      </div>
+                    )}
+
+                    {isCodeMode ? (
+                      <div className="code-editor-box">
+                        {codeLines.map((line) => {
+                          const hasActive = line.tokens.some(
+                            (t) => t.wordIndex === currentWordIndex
+                          );
+                          return (
+                            <div
+                              key={line.lineNum}
+                              className={`code-line ${hasActive ? "active-line" : ""}`}
+                            >
+                              <span className="line-num">{line.lineNum}</span>
+                              {line.indent && (
+                                <span className="code-indent">{line.indent}</span>
+                              )}
+                              <span>
+                                {line.tokens.map((tok) => {
+                                  let cls = "word upcoming";
+                                  if (tok.wordIndex < currentWordIndex) cls = "word done";
+                                  else if (tok.wordIndex === currentWordIndex) {
+                                    cls = isCurrentInputWrong
+                                      ? "word active wrong"
+                                      : "word active";
+                                  }
+                                  const showEnter =
+                                    tok.wordIndex === currentWordIndex &&
+                                    lineEndIndices.has(tok.wordIndex);
+                                  return (
+                                    <span key={tok.wordIndex} className={cls}>
+                                      {tok.text}
+                                      {showEnter && (
+                                        <span className="enter-hint">↵</span>
+                                      )}
+                                    </span>
+                                  );
+                                })}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="passage-box">
+                        {words.map((word, idx) => {
+                          let cls = "word upcoming";
+                          if (idx < currentWordIndex) cls = "word done";
+                          else if (idx === currentWordIndex) {
+                            cls = isCurrentInputWrong
+                              ? "word active wrong"
+                              : "word active";
+                          }
+                          return (
+                            <span key={idx} className={cls}>
+                              {word}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <input
+                    ref={inputRef}
+                    className={`typing-input ${isCurrentInputWrong ? "wrong" : ""} ${
+                      isFrozen ? "frozen" : ""
+                    }`}
+                    value={typedValue}
+                    onChange={handleTypingChange}
+                    onKeyDown={handleTypingKeyDown}
+                    onPaste={(e) => e.preventDefault()}
+                    disabled={phase !== "RACING" || localFinished}
+                    readOnly={isFrozen}
+                    placeholder={
+                      phase === "WAITING"
+                        ? publicRoom
+                          ? "Matchmaking scan in progress..."
+                          : "Hit Start Race to unlock typing..."
+                        : phase === "COUNTDOWN"
+                        ? "Get ready — cursor will auto-focus on GO!"
+                        : localFinished
+                        ? "Finished! Waiting for other racers..."
+                        : isFrozen
+                        ? "Frozen! Wait for ice to thaw..."
+                        : isCodeMode
+                        ? "Type token (spaces optional around operators & brackets; Enter at ↵)..."
+                        : "Type the highlighted word and press Space..."
+                    }
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                  />
+
+                  {isCodeMode && (
+                    <div className="typing-hint">
+                      Auto-indent + flexible spacing active: `if(`, `while(`, `n%2==0`, and `total+=n` all work with or without spaces; hit <strong>Enter</strong> (or <strong>Space</strong>) at <strong>↵</strong>.
                     </div>
                   )}
                 </div>
-
-                <input
-                  ref={inputRef}
-                  className={`typing-input ${isCurrentInputWrong ? "wrong" : ""} ${
-                    isFrozen ? "frozen" : ""
-                  }`}
-                  value={typedValue}
-                  onChange={handleTypingChange}
-                  onKeyDown={handleTypingKeyDown}
-                  onPaste={(e) => e.preventDefault()}
-                  disabled={phase !== "RACING" || localFinished}
-                  readOnly={isFrozen}
-                  placeholder={
-                    phase === "WAITING"
-                      ? publicRoom
-                        ? "Matchmaking scan in progress..."
-                        : "Hit Start Race to unlock typing..."
-                      : localFinished
-                      ? "Finished! Waiting for other racers..."
-                      : isFrozen
-                      ? "Frozen! Wait for ice to thaw..."
-                      : isCodeMode
-                      ? "Type token (spaces optional around operators & brackets; Enter at ↵)..."
-                      : "Type the highlighted word and press Space..."
-                  }
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                />
-
-                {isCodeMode && (
-                  <div className="typing-hint">
-                    Auto-indent + flexible spacing active: `if(`, `while(`, `n%2==0`, and `total+=n` all work with or without spaces; hit <strong>Enter</strong> (or <strong>Space</strong>) at <strong>↵</strong>.
-                  </div>
-                )}
-              </div>
-            )}
+              )}
 
             {phase === "FINISHED" && (
               <div className="card">
@@ -944,7 +1204,17 @@ export default function App() {
                     })}
                   </tbody>
                 </table>
-                <div style={{ marginTop: "16px", display: "flex", gap: "10px" }}>
+                <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  {passage && (
+                    <button
+                      className="ghost-btn"
+                      onClick={() =>
+                        handleGhostChallenge(passage.id, passage.mode, false)
+                      }
+                    >
+                      👻 Rematch Record Ghost
+                    </button>
+                  )}
                   <button onClick={handleBackToLobby}>Back to Lobby</button>
                 </div>
               </div>

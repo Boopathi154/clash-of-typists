@@ -7,15 +7,16 @@ export const PLAYER_AVATARS = [
   { id: "avatar_06", label: "Crown", icon: "👑", color: "#f472b6", bg: "#831843" },
 ];
 
-const BOT_AVATARS = {
+const SPECIAL_AVATARS = {
   bot_steady: { id: "bot_steady", label: "SteadyBot", icon: "🤖", color: "#94a3b8", bg: "#334155" },
   bot_sprinter: { id: "bot_sprinter", label: "TurboBot", icon: "🚀", color: "#f87171", bg: "#7f1d1d" },
   bot_finisher: { id: "bot_finisher", label: "ClutchBot", icon: "🎯", color: "#a78bfa", bg: "#4c1d95" },
+  ghost: { id: "ghost", label: "Record Ghost", icon: "👻", color: "#cbd5e1", bg: "#1e293b" },
 };
 
 const ALL_AVATARS = Object.fromEntries([
   ...PLAYER_AVATARS.map((a) => [a.id, a]),
-  ...Object.entries(BOT_AVATARS),
+  ...Object.entries(SPECIAL_AVATARS),
 ]);
 
 export function getAvatar(avatarId) {
