@@ -4,6 +4,30 @@ import { PLAYER_AVATARS, getAvatar } from "./data/avatars";
 
 const WS_URL = "ws://localhost:8080/ws/race";
 
+const POWERUP_META = {
+  GLITCH: { icon: "👾", label: "GLITCH" },
+  FREEZE: { icon: "❄️", label: "FREEZE" },
+  SHIELD: { icon: "🛡️", label: "SHIELD" },
+};
+
+function isIdentChar(ch) {
+  return /[A-Za-z0-9_$]/.test(ch);
+}
+
+// In Code Mode, spaces are optional whenever either side of the boundary is an operator/bracket/symbol
+function canSkipSpaceAfter(passage, lineEndIndices, idx) {
+  if (!passage || passage.mode !== "CODE") return false;
+  const words = passage.words || [];
+  if (idx < 0 || idx >= words.length - 1) return false;
+  if (lineEndIndices.has(idx)) return false;
+
+  const curr = words[idx];
+  const next = words[idx + 1];
+  if (!curr || !next) return false;
+
+  return !(isIdentChar(curr[curr.length - 1]) && isIdentChar(next[0]));
+}
+
 function buildCodeLines(passage) {
   if (!passage) return { lines: [], lineEndIndices: new Set() };
   const rawLines =
@@ -32,12 +56,33 @@ function buildCodeLines(passage) {
     lines.push({ lineNum: lineIdx + 1, indent, tokens: mappedTokens });
   });
 
-  // Remove the very last word of the passage from line-end Enter checks (completes on exact match)
   if (cursor > 0) {
     lineEndIndices.delete(cursor - 1);
   }
 
   return { lines, lineEndIndices };
+}
+
+function formatSabotageMessage(ev) {
+  if (ev.powerUp === "SHIELD") {
+    return { kind: "shield", text: `🛡️ ${ev.attackerName} activated a Shield!` };
+  }
+  if (ev.blockedByShield) {
+    return {
+      kind: "shield",
+      text: `🛡️ ${ev.targetName}'s Shield blocked ${ev.attackerName}'s ${ev.powerUp}!`,
+    };
+  }
+  if (ev.powerUp === "FREEZE") {
+    return {
+      kind: "freeze",
+      text: `❄️ ${ev.attackerName} FROZE ${ev.targetName} for ${(ev.durationMs / 1000).toFixed(1)}s!`,
+    };
+  }
+  return {
+    kind: "glitch",
+    text: `👾 ${ev.attackerName} GLITCHED ${ev.targetName} for ${(ev.durationMs / 1000).toFixed(1)}s!`,
+  };
 }
 
 export default function App() {
@@ -55,21 +100,24 @@ export default function App() {
   );
   const [avatarId, setAvatarId] = useState("avatar_01");
   const [mode, setMode] = useState("ENGLISH");
+  const [lobbySabotage, setLobbySabotage] = useState(true);
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
 
   // Room & race state
-  const [phase, setPhase] = useState("LOBBY"); // LOBBY | WAITING | COUNTDOWN | RACING | FINISHED
+  const [phase, setPhase] = useState("LOBBY");
   const [roomCode, setRoomCode] = useState("");
   const [playerId, setPlayerId] = useState("");
   const [hostId, setHostId] = useState("");
   const [trackId, setTrackId] = useState(1);
   const [publicRoom, setPublicRoom] = useState(false);
+  const [roomSabotage, setRoomSabotage] = useState(false);
   const [matchmaking, setMatchmaking] = useState(null);
   const [passage, setPassage] = useState(null);
   const [racers, setRacers] = useState([]);
   const [countdown, setCountdown] = useState(null);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [sabotageFeed, setSabotageFeed] = useState([]);
 
   // Typing state
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
@@ -116,9 +164,11 @@ export default function App() {
           setHostId(payload.hostId);
           setTrackId(payload.trackId || 1);
           setPublicRoom(Boolean(payload.publicRoom));
+          setRoomSabotage(Boolean(payload.sabotageEnabled));
           setMatchmaking(null);
           setPassage(payload.passage);
           setRacers(payload.racers || []);
+          setSabotageFeed([]);
           setCurrentWordIndex(0);
           setTypedValue("");
           setLocalFinished(false);
@@ -156,6 +206,16 @@ export default function App() {
           setRacers(payload.racers || []);
           break;
 
+        case "SABOTAGE_EVENT": {
+          const itemId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const formatted = formatSabotageMessage(payload);
+          setSabotageFeed((prev) => [{ id: itemId, ...formatted }, ...prev].slice(0, 3));
+          setTimeout(() => {
+            setSabotageFeed((prev) => prev.filter((item) => item.id !== itemId));
+          }, 4200);
+          break;
+        }
+
         case "RACE_FINISHED":
           setMatchmaking(null);
           setRacers(payload.results || []);
@@ -176,6 +236,19 @@ export default function App() {
     };
   }, []);
 
+  const myRacer = racers.find((r) => r.id === playerId) || null;
+  const isFrozen =
+    phase === "RACING" &&
+    myRacer?.activeDebuff === "FREEZE" &&
+    (myRacer?.debuffRemainingMs || 0) > 0;
+  const isGlitched =
+    phase === "RACING" &&
+    myRacer?.activeDebuff === "GLITCH" &&
+    (myRacer?.debuffRemainingMs || 0) > 0;
+  const hasShield = phase === "RACING" && (myRacer?.shieldRemainingMs || 0) > 0;
+  const heldPowerUp = myRacer?.heldPowerUp || null;
+  const cleanStreak = myRacer?.cleanStreak || 0;
+
   function sendEvent(type, payload = {}) {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -191,7 +264,7 @@ export default function App() {
       displayName: displayName.trim(),
       avatarId,
       mode,
-      sabotageEnabled: false,
+      sabotageEnabled: lobbySabotage,
     });
   }
 
@@ -201,7 +274,7 @@ export default function App() {
       displayName: displayName.trim(),
       avatarId,
       mode,
-      sabotageEnabled: false,
+      sabotageEnabled: lobbySabotage,
     });
   }
 
@@ -226,6 +299,14 @@ export default function App() {
     sendEvent("START_RACE", { roomCode });
   }
 
+  function handleUsePowerUp() {
+    if (phase !== "RACING" || !roomSabotage || !heldPowerUp || localFinished) {
+      return;
+    }
+    sendEvent("USE_POWERUP", {});
+    inputRef.current?.focus();
+  }
+
   function handleCopyCode() {
     navigator.clipboard.writeText(roomCode);
     setCopied(true);
@@ -239,40 +320,42 @@ export default function App() {
     setPhase("LOBBY");
     setRoomCode("");
     setPublicRoom(false);
+    setRoomSabotage(false);
     setMatchmaking(null);
     setPassage(null);
     setRacers([]);
+    setSabotageFeed([]);
     setTypedValue("");
     setCurrentWordIndex(0);
     setLocalFinished(false);
     setError("");
   }
 
-  function completeCurrentWord() {
-    const words = passage.words;
-    const isLastWord = currentWordIndex === words.length - 1;
-
+  function emitWordCheckpoint(wordIdx) {
     sendEvent("WORD_CHECKPOINT", {
-      wordIndex: currentWordIndex,
+      wordIndex: wordIdx,
       elapsedMs: Math.max(1, Date.now() - raceStartClientMsRef.current),
       typos: wordTyposRef.current,
     });
-
     wordTyposRef.current = 0;
-    setTypedValue("");
-
-    if (isLastWord) {
-      setCurrentWordIndex(words.length);
-      setLocalFinished(true);
-    } else {
-      setCurrentWordIndex((idx) => idx + 1);
-    }
   }
 
   function handleTypingKeyDown(e) {
     if (phase !== "RACING" || localFinished || !passage) return;
 
-    // In Code Mode, pressing Enter at the end of a line completes the token and auto-indents to the next line
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (roomSabotage && heldPowerUp) {
+        handleUsePowerUp();
+      }
+      return;
+    }
+
+    if (isFrozen) {
+      e.preventDefault();
+      return;
+    }
+
     if (
       e.key === "Enter" &&
       passage.mode === "CODE" &&
@@ -281,7 +364,14 @@ export default function App() {
       e.preventDefault();
       const targetWord = passage.words[currentWordIndex];
       if (typedValue === targetWord) {
-        completeCurrentWord();
+        emitWordCheckpoint(currentWordIndex);
+        setTypedValue("");
+        if (currentWordIndex === passage.words.length - 1) {
+          setCurrentWordIndex(passage.words.length);
+          setLocalFinished(true);
+        } else {
+          setCurrentWordIndex((idx) => idx + 1);
+        }
       } else {
         wordTyposRef.current += 1;
       }
@@ -289,27 +379,68 @@ export default function App() {
   }
 
   function handleTypingChange(e) {
-    if (phase !== "RACING" || localFinished || !passage) return;
+    if (phase !== "RACING" || localFinished || isFrozen || !passage) return;
 
-    const nextValue = e.target.value;
+    let nextValue = e.target.value;
     const words = passage.words;
-    const targetWord = words[currentWordIndex];
-    const isLastWord = currentWordIndex === words.length - 1;
+    let idx = currentWordIndex;
+    let advanced = false;
 
+    while (idx < words.length) {
+      const targetWord = words[idx];
+      const isLastWord = idx === words.length - 1;
+
+      if (isLastWord && nextValue === targetWord) {
+        emitWordCheckpoint(idx);
+        idx = words.length;
+        nextValue = "";
+        advanced = true;
+        break;
+      }
+
+      if (!isLastWord && nextValue === `${targetWord} `) {
+        emitWordCheckpoint(idx);
+        idx += 1;
+        nextValue = "";
+        advanced = true;
+        break;
+      }
+
+      if (
+        canSkipSpaceAfter(passage, lineEndIndices, idx) &&
+        nextValue.startsWith(targetWord) &&
+        nextValue.length > targetWord.length
+      ) {
+        const remainder = nextValue.slice(targetWord.length);
+        const nextWord = words[idx + 1];
+        if (nextWord.startsWith(remainder) || remainder.startsWith(nextWord)) {
+          emitWordCheckpoint(idx);
+          idx += 1;
+          nextValue = remainder;
+          advanced = true;
+          continue;
+        }
+      }
+
+      break;
+    }
+
+    if (advanced) {
+      setCurrentWordIndex(idx);
+      setTypedValue(nextValue);
+      if (idx >= words.length) {
+        setLocalFinished(true);
+      }
+      return;
+    }
+
+    const targetWord = words[idx] || "";
     if (nextValue.length > typedValue.length) {
+      const isLastWord = idx === words.length - 1;
       const validWithSpace = !isLastWord && nextValue === `${targetWord} `;
       if (!targetWord.startsWith(nextValue) && !validWithSpace) {
         wordTyposRef.current += 1;
       }
-    }
-
-    const completed = isLastWord
-      ? nextValue === targetWord
-      : nextValue === `${targetWord} `;
-
-    if (completed) {
-      completeCurrentWord();
-      return;
     }
 
     setTypedValue(nextValue);
@@ -321,6 +452,7 @@ export default function App() {
     typedValue.length > 0 && !activeWord.startsWith(typedValue);
   const isHost = playerId && playerId === hostId;
   const isCodeMode = passage?.mode === "CODE";
+  const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
 
   return (
     <div className="app">
@@ -354,6 +486,30 @@ export default function App() {
             </div>
           </div>
 
+          <div
+            role="switch"
+            aria-checked={lobbySabotage}
+            tabIndex={0}
+            className={`chaos-toggle ${lobbySabotage ? "active" : ""}`}
+            onClick={() => setLobbySabotage((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === " " || e.key === "Enter") {
+                e.preventDefault();
+                setLobbySabotage((v) => !v);
+              }
+            }}
+          >
+            <div>
+              <div className="chaos-toggle-title">
+                ⚡ Chaos Mode (Sabotage Power-Ups)
+              </div>
+              <div className="chaos-toggle-sub">
+                4 clean words in a row charges GLITCH, FREEZE, or SHIELD. Fire with Tab.
+              </div>
+            </div>
+            <span className="chaos-switch">{lobbySabotage ? "ON" : "OFF"}</span>
+          </div>
+
           <div className="avatar-picker">
             <span className="avatar-picker-label">Choose Racer Avatar</span>
             <div className="avatar-grid">
@@ -380,7 +536,8 @@ export default function App() {
             <div>
               <h3>Quick Play Matchmaking</h3>
               <p>
-                Scans 5 seconds for live racers in {mode} mode, then auto-fills empty seats with AI bots up to 4 racers.
+                Scans 5 seconds for live racers in {mode} mode
+                {lobbySabotage ? " (Chaos ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
               </p>
             </div>
             <button className="accent" onClick={handleQuickPlay} disabled={!connected}>
@@ -449,6 +606,7 @@ export default function App() {
                   )}
                   <span className="badge">{passage?.mode}</span>
                   {publicRoom && <span className="badge public">QUICK PLAY</span>}
+                  {roomSabotage && <span className="badge chaos">CHAOS MODE</span>}
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -503,57 +661,131 @@ export default function App() {
               )}
             </div>
 
-            <div className="card">
-              <div className="track-list">
-                {racers.map((r) => {
-                  const av = getAvatar(r.avatarId);
-                  const isMe = r.id === playerId;
-                  const isBot = r.type === "BOT";
-                  return (
-                    <div
-                      key={r.id}
-                      className={`racer-row ${isMe ? "me" : ""} ${isBot ? "bot" : ""}`}
-                    >
-                      <div className="racer-meta">
-                        <div className="racer-name">
-                          <span>#{r.rank}</span>
-                          <span
-                            className="avatar-badge"
-                            style={{ background: av.bg, borderColor: av.color }}
-                          >
-                            {av.icon}
-                          </span>
-                          <span>{r.displayName}</span>
-                          {isMe && <span className="badge">YOU</span>}
-                          {isBot && <span className="badge bot">AI BOT</span>}
-                          {!publicRoom && r.id === hostId && (
-                            <span className="badge">HOST</span>
-                          )}
-                          {r.finished && <span className="badge">FINISHED</span>}
+            {phase !== "FINISHED" && (
+              <div className="card">
+                <div className="track-list">
+                  {racers.map((r) => {
+                    const av = getAvatar(r.avatarId);
+                    const isMe = r.id === playerId;
+                    const isBot = r.type === "BOT";
+                    const racerShield = (r.shieldRemainingMs || 0) > 0;
+                    const racerDebuff =
+                      (r.debuffRemainingMs || 0) > 0 ? r.activeDebuff : null;
+
+                    return (
+                      <div
+                        key={r.id}
+                        className={`racer-row ${isMe ? "me" : ""} ${isBot ? "bot" : ""}`}
+                      >
+                        <div className="racer-meta">
+                          <div className="racer-name">
+                            <span>#{r.rank}</span>
+                            <span
+                              className="avatar-badge"
+                              style={{ background: av.bg, borderColor: av.color }}
+                            >
+                              {av.icon}
+                            </span>
+                            <span>{r.displayName}</span>
+                            {isMe && <span className="badge">YOU</span>}
+                            {isBot && <span className="badge bot">AI BOT</span>}
+                            {!publicRoom && r.id === hostId && (
+                              <span className="badge">HOST</span>
+                            )}
+                            {racerShield && (
+                              <span className="badge shield">
+                                🛡️ {(r.shieldRemainingMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                            {racerDebuff === "FREEZE" && (
+                              <span className="badge freeze">
+                                ❄️ {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                            {racerDebuff === "GLITCH" && (
+                              <span className="badge glitch">
+                                👾 {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                            {r.finished && <span className="badge">FINISHED</span>}
+                          </div>
+                          <div className="racer-stats">
+                            {r.wpm} WPM · {r.accuracy}% ·{" "}
+                            {Math.round(r.progress * 100)}%
+                          </div>
                         </div>
-                        <div className="racer-stats">
-                          {r.wpm} WPM · {r.accuracy}% ·{" "}
-                          {Math.round(r.progress * 100)}%
+                        <div className="progress-track">
+                          <div
+                            className="progress-fill"
+                            style={{ width: `${Math.round(r.progress * 100)}%` }}
+                          />
                         </div>
                       </div>
-                      <div className="progress-track">
-                        <div
-                          className="progress-fill"
-                          style={{ width: `${Math.round(r.progress * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             {phase === "COUNTDOWN" && (
               <div className="card countdown-box">Starting in {countdown}...</div>
             )}
 
             {(phase === "WAITING" || phase === "RACING") && passage && (
-              <div className="card">
+              <div
+                className={`card typing-card ${hasShield ? "shield-active" : ""} ${
+                  isFrozen ? "freeze-active" : ""
+                } ${isGlitched ? "glitch-active" : ""}`}
+              >
+                {phase === "RACING" && roomSabotage && (
+                  <div className="sabotage-hud">
+                    <div className="streak-group">
+                      <span className="streak-label">Streak</span>
+                      <div className="streak-pips">
+                        {[0, 1, 2, 3].map((pip) => (
+                          <span
+                            key={pip}
+                            className={`streak-pip ${
+                              heldPowerUp || pip < cleanStreak ? "filled" : ""
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      {hasShield && (
+                        <span className="badge shield">
+                          🛡️ {(myRacer.shieldRemainingMs / 1000).toFixed(1)}s
+                        </span>
+                      )}
+                      {isGlitched && (
+                        <span className="badge glitch">
+                          👾 GLITCH {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`powerup-btn ${heldPowerUp ? "ready" : ""}`}
+                      onClick={handleUsePowerUp}
+                      disabled={!heldPowerUp || localFinished}
+                    >
+                      {powerUpInfo
+                        ? `${powerUpInfo.icon} Fire ${powerUpInfo.label} [Tab]`
+                        : "4 Clean Words → Power-Up"}
+                    </button>
+                  </div>
+                )}
+
+                {sabotageFeed.length > 0 && (
+                  <div className="sabotage-feed">
+                    {sabotageFeed.map((item) => (
+                      <div key={item.id} className={`feed-item ${item.kind}`}>
+                        {item.text}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div
                   style={{
                     color: "#94a3b8",
@@ -564,74 +796,88 @@ export default function App() {
                   Passage: <strong>{passage.title}</strong> ({words.length} tokens)
                 </div>
 
-                {isCodeMode ? (
-                  <div className="code-editor-box">
-                    {codeLines.map((line) => {
-                      const hasActive = line.tokens.some(
-                        (t) => t.wordIndex === currentWordIndex
-                      );
-                      return (
-                        <div
-                          key={line.lineNum}
-                          className={`code-line ${hasActive ? "active-line" : ""}`}
-                        >
-                          <span className="line-num">{line.lineNum}</span>
-                          {line.indent && (
-                            <span className="code-indent">{line.indent}</span>
-                          )}
-                          <span>
-                            {line.tokens.map((tok) => {
-                              let cls = "word upcoming";
-                              if (tok.wordIndex < currentWordIndex) cls = "word done";
-                              else if (tok.wordIndex === currentWordIndex) {
-                                cls = isCurrentInputWrong
-                                  ? "word active wrong"
-                                  : "word active";
-                              }
-                              const showEnter =
-                                tok.wordIndex === currentWordIndex &&
-                                lineEndIndices.has(tok.wordIndex);
-                              return (
-                                <span key={tok.wordIndex} className={cls}>
-                                  {tok.text}
-                                  {showEnter && (
-                                    <span className="enter-hint">↵</span>
-                                  )}
-                                </span>
-                              );
-                            })}
+                <div className={`passage-stage ${isGlitched ? "glitched" : ""}`}>
+                  {isFrozen && (
+                    <div className="freeze-overlay">
+                      <div className="freeze-overlay-title">❄️ KEYBOARD FROZEN</div>
+                      <div className="freeze-overlay-sub">
+                        Thawing in {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s...
+                      </div>
+                    </div>
+                  )}
+
+                  {isCodeMode ? (
+                    <div className="code-editor-box">
+                      {codeLines.map((line) => {
+                        const hasActive = line.tokens.some(
+                          (t) => t.wordIndex === currentWordIndex
+                        );
+                        return (
+                          <div
+                            key={line.lineNum}
+                            className={`code-line ${hasActive ? "active-line" : ""}`}
+                          >
+                            <span className="line-num">{line.lineNum}</span>
+                            {line.indent && (
+                              <span className="code-indent">{line.indent}</span>
+                            )}
+                            <span>
+                              {line.tokens.map((tok) => {
+                                let cls = "word upcoming";
+                                if (tok.wordIndex < currentWordIndex) cls = "word done";
+                                else if (tok.wordIndex === currentWordIndex) {
+                                  cls = isCurrentInputWrong
+                                    ? "word active wrong"
+                                    : "word active";
+                                }
+                                const showEnter =
+                                  tok.wordIndex === currentWordIndex &&
+                                  lineEndIndices.has(tok.wordIndex);
+                                return (
+                                  <span key={tok.wordIndex} className={cls}>
+                                    {tok.text}
+                                    {showEnter && (
+                                      <span className="enter-hint">↵</span>
+                                    )}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="passage-box">
+                      {words.map((word, idx) => {
+                        let cls = "word upcoming";
+                        if (idx < currentWordIndex) cls = "word done";
+                        else if (idx === currentWordIndex) {
+                          cls = isCurrentInputWrong
+                            ? "word active wrong"
+                            : "word active";
+                        }
+                        return (
+                          <span key={idx} className={cls}>
+                            {word}
                           </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="passage-box">
-                    {words.map((word, idx) => {
-                      let cls = "word upcoming";
-                      if (idx < currentWordIndex) cls = "word done";
-                      else if (idx === currentWordIndex) {
-                        cls = isCurrentInputWrong
-                          ? "word active wrong"
-                          : "word active";
-                      }
-                      return (
-                        <span key={idx} className={cls}>
-                          {word}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <input
                   ref={inputRef}
-                  className={`typing-input ${isCurrentInputWrong ? "wrong" : ""}`}
+                  className={`typing-input ${isCurrentInputWrong ? "wrong" : ""} ${
+                    isFrozen ? "frozen" : ""
+                  }`}
                   value={typedValue}
                   onChange={handleTypingChange}
                   onKeyDown={handleTypingKeyDown}
                   onPaste={(e) => e.preventDefault()}
                   disabled={phase !== "RACING" || localFinished}
+                  readOnly={isFrozen}
                   placeholder={
                     phase === "WAITING"
                       ? publicRoom
@@ -639,8 +885,10 @@ export default function App() {
                         : "Hit Start Race to unlock typing..."
                       : localFinished
                       ? "Finished! Waiting for other racers..."
+                      : isFrozen
+                      ? "Frozen! Wait for ice to thaw..."
                       : isCodeMode
-                      ? "Type the highlighted token (Enter or Space at ↵ auto-indents)..."
+                      ? "Type token (spaces optional around operators & brackets; Enter at ↵)..."
                       : "Type the highlighted word and press Space..."
                   }
                   autoComplete="off"
@@ -651,9 +899,7 @@ export default function App() {
 
                 {isCodeMode && (
                   <div className="typing-hint">
-                    Auto-indent active: leading spaces are skipped automatically—hit{" "}
-                    <strong>Enter</strong> (or <strong>Space</strong>) when you see{" "}
-                    <strong>↵</strong>.
+                    Auto-indent + flexible spacing active: `if(`, `while(`, `n%2==0`, and `total+=n` all work with or without spaces; hit <strong>Enter</strong> (or <strong>Space</strong>) at <strong>↵</strong>.
                   </div>
                 )}
               </div>

@@ -13,7 +13,7 @@ public interface Racer {
     double accuracy();
     boolean isFinished();
     Long finishTimeMs();
+    RacerEffects effects();
 
-    // No-op for HumanRacer; advances Bots and Ghosts on every 150ms server tick
     void onTick(long elapsedMs, int totalWords);
 }

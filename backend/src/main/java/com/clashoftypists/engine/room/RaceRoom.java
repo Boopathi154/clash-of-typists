@@ -4,7 +4,9 @@ import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.racer.BotRacer;
 import com.clashoftypists.engine.racer.HumanRacer;
+import com.clashoftypists.engine.racer.PowerUpType;
 import com.clashoftypists.engine.racer.Racer;
+import com.clashoftypists.engine.racer.RacerEffects;
 import com.clashoftypists.engine.racer.RacerType;
 import com.clashoftypists.ws.dto.ServerEvents;
 import com.clashoftypists.ws.dto.WsEnvelope;
@@ -18,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -29,6 +32,10 @@ public class RaceRoom {
     private static final int QUICK_PLAY_SCAN_SECONDS = 5;
     private static final long TICK_INTERVAL_MS = 150L;
     private static final long MAX_RACE_DURATION_MS = 180_000L;
+
+    private static final long GLITCH_DURATION_MS = 3_500L;
+    private static final long FREEZE_DURATION_MS = 1_800L;
+    private static final long SHIELD_DURATION_MS = 8_000L;
 
     private final String roomCode;
     private final String mode;
@@ -123,7 +130,7 @@ public class RaceRoom {
 
         String botId = "bot_" + UUID.randomUUID().toString().substring(0, 6);
         String botName = personality.baseName() + " #" + (index + 1);
-        BotRacer bot = new BotRacer(botId, botName, personality, passage.words());
+        BotRacer bot = new BotRacer(botId, botName, personality, passage.words(), sabotageEnabled);
         racers.put(botId, bot);
     }
 
@@ -273,9 +280,107 @@ public class RaceRoom {
         int wordLength = words.get(wordIndex).length();
 
         boolean accepted = human.recordWordCheckpoint(wordIndex, wordLength, serverElapsedMs, typos, words.size());
-        if (accepted && allConnectedHumansFinished()) {
-            finishRace();
+        if (accepted) {
+            human.effects().recordWordResult(typos, sabotageEnabled);
+            if (allConnectedHumansFinished()) {
+                finishRace();
+            }
         }
+    }
+
+    public synchronized String usePowerUp(String requesterId) {
+        if (!sabotageEnabled) {
+            return "Sabotage mode is disabled in this room";
+        }
+        if (state != RoomState.RACING) {
+            return "Power-ups can only be used during a race";
+        }
+
+        Racer attacker = racers.get(requesterId);
+        if (attacker == null || attacker.isFinished()) {
+            return "Cannot use power-up right now";
+        }
+
+        PowerUpType held = attacker.effects().heldPowerUp();
+        if (held == null) {
+            return "No power-up ready yet";
+        }
+
+        long elapsedMs = Math.max(1L, System.currentTimeMillis() - raceStartEpochMs);
+
+        if (held == PowerUpType.SHIELD) {
+            attacker.effects().consumeHeldPowerUp();
+            attacker.effects().activateShield(elapsedMs, SHIELD_DURATION_MS);
+            broadcaster.accept(new WsEnvelope(
+                    "SABOTAGE_EVENT",
+                    new ServerEvents.SabotageEvent(
+                            attacker.id(),
+                            attacker.displayName(),
+                            attacker.id(),
+                            attacker.displayName(),
+                            PowerUpType.SHIELD,
+                            false,
+                            SHIELD_DURATION_MS
+                    )
+            ));
+            return null;
+        }
+
+        Racer target = selectTarget(attacker, held, elapsedMs);
+        if (target == null) {
+            return "No active opponent to target";
+        }
+
+        attacker.effects().consumeHeldPowerUp();
+        long duration = (held == PowerUpType.FREEZE) ? FREEZE_DURATION_MS : GLITCH_DURATION_MS;
+        boolean landed = target.effects().applyDebuff(held, elapsedMs, duration);
+
+        broadcaster.accept(new WsEnvelope(
+                "SABOTAGE_EVENT",
+                new ServerEvents.SabotageEvent(
+                        attacker.id(),
+                        attacker.displayName(),
+                        target.id(),
+                        target.displayName(),
+                        held,
+                        !landed,
+                        landed ? duration : 0L
+                )
+        ));
+        return null;
+    }
+
+    private Racer selectTarget(Racer attacker, PowerUpType powerUp, long elapsedMs) {
+        List<Racer> activeSorted = sortRacers(elapsedMs).stream()
+                .filter(r -> !r.isFinished())
+                .toList();
+
+        if (activeSorted.size() <= 1) {
+            return null;
+        }
+
+        if (powerUp == PowerUpType.FREEZE) {
+            // Freeze the current #1 leader (or #2 if the attacker is leading)
+            for (Racer candidate : activeSorted) {
+                if (!candidate.id().equals(attacker.id())) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+
+        // GLITCH targets the racer directly ahead (or closest chaser if attacker is #1)
+        int attackerIdx = -1;
+        for (int i = 0; i < activeSorted.size(); i++) {
+            if (activeSorted.get(i).id().equals(attacker.id())) {
+                attackerIdx = i;
+                break;
+            }
+        }
+        if (attackerIdx > 0) {
+            return activeSorted.get(attackerIdx - 1);
+        }
+        return activeSorted.get(1);
     }
 
     private void onTick() {
@@ -289,6 +394,17 @@ public class RaceRoom {
 
             for (Racer racer : racers.values()) {
                 racer.onTick(elapsedMs, totalWords);
+            }
+
+            if (sabotageEnabled) {
+                for (Racer racer : racers.values()) {
+                    if (racer.type() == RacerType.BOT
+                            && !racer.isFinished()
+                            && racer.effects().heldPowerUp() != null
+                            && ThreadLocalRandom.current().nextDouble() < 0.14) {
+                        usePowerUp(racer.id());
+                    }
+                }
             }
 
             List<ServerEvents.RacerSnapshot> snapshots = buildSnapshots(elapsedMs);
@@ -327,20 +443,25 @@ public class RaceRoom {
         return true;
     }
 
-    public List<ServerEvents.RacerSnapshot> buildSnapshots(long elapsedMs) {
-        int totalWords = passage.words().size();
+    private List<Racer> sortRacers(long elapsedMs) {
         List<Racer> sorted = new ArrayList<>(racers.values());
-
         sorted.sort(Comparator
                 .comparing(Racer::isFinished).reversed()
                 .thenComparing(r -> r.isFinished() ? r.finishTimeMs() : Long.MAX_VALUE)
                 .thenComparing(Comparator.comparingInt(Racer::currentWordIndex).reversed())
                 .thenComparing(Comparator.comparingInt((Racer r) -> r.currentWpm(elapsedMs)).reversed())
                 .thenComparing(Racer::id));
+        return sorted;
+    }
+
+    public List<ServerEvents.RacerSnapshot> buildSnapshots(long elapsedMs) {
+        int totalWords = passage.words().size();
+        List<Racer> sorted = sortRacers(elapsedMs);
 
         List<ServerEvents.RacerSnapshot> snapshots = new ArrayList<>(sorted.size());
         for (int i = 0; i < sorted.size(); i++) {
             Racer r = sorted.get(i);
+            RacerEffects fx = r.effects();
             snapshots.add(new ServerEvents.RacerSnapshot(
                     r.id(),
                     r.displayName(),
@@ -352,7 +473,12 @@ public class RaceRoom {
                     r.accuracy(),
                     r.isFinished(),
                     r.finishTimeMs(),
-                    i + 1
+                    i + 1,
+                    fx.cleanStreak(),
+                    fx.heldPowerUp(),
+                    fx.activeDebuff(elapsedMs),
+                    fx.debuffRemainingMs(elapsedMs),
+                    fx.shieldRemainingMs(elapsedMs)
             ));
         }
         return snapshots;

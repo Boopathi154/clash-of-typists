@@ -10,19 +10,19 @@ public class PassageBank {
                     1,
                     "ENGLISH",
                     "Speed & Precision",
-                    "Fast fingers win the first corner, but calm accuracy wins the race when the pressure climbs."
+                    "Fast fingers win the first corner, but calm accuracy wins the race when the pressure climbs and rival typists start launching power-ups down the final straight."
             ),
             Passage.of(
                     2,
                     "ENGLISH",
                     "Backend Flow",
-                    "A clean server loop ticks steadily every hundred milliseconds, keeping every racer synced across the wire."
+                    "A clean server loop ticks steadily every hundred milliseconds, keeping every racer synced across the wire while shields shatter and frozen keyboards thaw just in time."
             ),
             Passage.of(
                     3,
                     "ENGLISH",
                     "Late Night Build",
-                    "Great software is rarely written in one giant leap; it is built one working loop at a time."
+                    "Great software is rarely written in one giant leap; it is built one working loop at a time, tested under load, refined with patience, and shipped clean."
             ),
             Passage.of(
                     4,

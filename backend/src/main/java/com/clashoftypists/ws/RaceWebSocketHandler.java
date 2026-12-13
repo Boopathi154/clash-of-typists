@@ -58,6 +58,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 case "LEAVE_ROOM" -> detachFromPreviousRoom(session.getId());
                 case "START_RACE" -> handleStartRace(session);
                 case "WORD_CHECKPOINT" -> handleWordCheckpoint(session, payloadNode);
+                case "USE_POWERUP" -> handleUsePowerUp(session);
                 default -> sendError(session, "UNKNOWN_EVENT", "Unsupported event type: " + type);
             }
         } catch (Exception e) {
@@ -212,6 +213,22 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
 
         ClientEvents.WordCheckpoint checkpoint = jsonMapper.treeToValue(payloadNode, ClientEvents.WordCheckpoint.class);
         room.onWordCheckpoint(binding.playerId(), checkpoint.wordIndex(), checkpoint.typos());
+    }
+
+    private void handleUsePowerUp(WebSocketSession session) {
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) {
+            return;
+        }
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) {
+            return;
+        }
+
+        String error = room.usePowerUp(binding.playerId());
+        if (error != null) {
+            sendError(session, "POWERUP_FAILED", error);
+        }
     }
 
     @Override

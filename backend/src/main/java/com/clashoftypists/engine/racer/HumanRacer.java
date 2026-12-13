@@ -5,9 +5,10 @@ public class HumanRacer implements Racer {
     private final String id;
     private final String displayName;
     private final String avatarId;
+    private final RacerEffects effects = new RacerEffects();
 
-    private int currentWordIndex = 0; // number of completed words
-    private int completedChars = 0;   // used for standard 5-chars-per-word WPM
+    private int currentWordIndex = 0;
+    private int completedChars = 0;
     private int totalTypos = 0;
     private Long finishTimeMs = null;
 
@@ -19,15 +20,14 @@ public class HumanRacer implements Racer {
 
     public synchronized boolean recordWordCheckpoint(int wordIndex, int wordLength, long serverElapsedMs, int typos, int totalWords) {
         if (finishTimeMs != null) {
-            return false; // already finished
+            return false;
         }
-        // Only accept the exact next expected word (prevents skipping or duplicate packets)
         if (wordIndex != currentWordIndex) {
             return false;
         }
 
         currentWordIndex++;
-        completedChars += wordLength + 1; // +1 accounts for the space between words
+        completedChars += wordLength + 1;
         totalTypos += Math.max(0, typos);
 
         if (currentWordIndex >= totalWords) {
@@ -83,6 +83,9 @@ public class HumanRacer implements Racer {
 
     @Override
     public synchronized Long finishTimeMs() { return finishTimeMs; }
+
+    @Override
+    public RacerEffects effects() { return effects; }
 
     @Override
     public void onTick(long elapsedMs, int totalWords) {

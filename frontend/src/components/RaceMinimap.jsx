@@ -43,7 +43,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
       ? pathRef.current.getPointAtLength(totalLength)
       : { x: 120, y: 38 };
 
-  // Bucket racers at identical progress so start-line PFPs spread slightly instead of stacking
   const bucketCounts = {};
   const bucketSeen = {};
   racers.forEach((r) => {
@@ -51,7 +50,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
     bucketCounts[key] = (bucketCounts[key] || 0) + 1;
   });
 
-  // Render local player last so your PFP stays on top of overlapping pins
   const orderedRacers = [...racers].sort((a, b) => {
     if (a.id === playerId) return 1;
     if (b.id === playerId) return -1;
@@ -81,7 +79,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
           </filter>
         </defs>
 
-        {/* Outer neon track border */}
         <path
           d={track.d}
           fill="none"
@@ -91,7 +88,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
           strokeLinejoin="round"
         />
 
-        {/* Road asphalt */}
         <path
           ref={pathRef}
           d={track.d}
@@ -102,7 +98,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
           strokeLinejoin="round"
         />
 
-        {/* Center dashed lane line */}
         <path
           d={track.d}
           fill="none"
@@ -114,7 +109,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
           filter="url(#roadGlow)"
         />
 
-        {/* Start & Finish markers */}
         <g transform={`translate(${startPoint.x}, ${startPoint.y})`}>
           <rect x="-24" y="14" width="48" height="16" rx="6" fill="#1e293b" stroke="#475569" />
           <text x="0" y="25" textAnchor="middle" fill="#94a3b8" fontSize="9" fontWeight="700">
@@ -129,7 +123,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
           </text>
         </g>
 
-        {/* Live racer PFP pins */}
         {pathRef.current &&
           totalLength > 0 &&
           orderedRacers.map((r) => {
@@ -142,7 +135,14 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
 
             const avatar = getAvatar(r.avatarId);
             const isMe = r.id === playerId;
-            const ringColor = isMe ? "#4ade80" : r.rank === 1 ? "#fbbf24" : avatar.color;
+            const isFrozen = r.activeDebuff === "FREEZE" && (r.debuffRemainingMs || 0) > 0;
+            const isGlitched = r.activeDebuff === "GLITCH" && (r.debuffRemainingMs || 0) > 0;
+            const hasShield = (r.shieldRemainingMs || 0) > 0;
+
+            let ringColor = isMe ? "#4ade80" : r.rank === 1 ? "#fbbf24" : avatar.color;
+            if (isFrozen) ringColor = "#67e8f9";
+            else if (isGlitched) ringColor = "#e879f9";
+
             const x = Math.max(20, Math.min(220, pt.x + spreadOffset));
             const y = pt.y;
 
@@ -155,14 +155,23 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
                 <title>
                   #{r.rank} {r.displayName} ({r.wpm} WPM)
                 </title>
+                {hasShield && (
+                  <circle
+                    r={isMe ? 19 : 17}
+                    fill="none"
+                    stroke="#2dd4bf"
+                    strokeWidth="2"
+                    strokeDasharray="4 3"
+                  />
+                )}
                 <circle
                   r={isMe ? 15 : 13}
-                  fill={avatar.bg}
+                  fill={isFrozen ? "#083344" : avatar.bg}
                   stroke={ringColor}
                   strokeWidth={isMe ? 3 : 2}
                 />
                 <text x="0" y="5" textAnchor="middle" fontSize={isMe ? "14" : "12"}>
-                  {avatar.icon}
+                  {isFrozen ? "❄️" : avatar.icon}
                 </text>
                 <g transform="translate(11, -11)">
                   <circle r="7" fill="#0f172a" stroke={ringColor} strokeWidth="1.5" />
@@ -174,20 +183,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
             );
           })}
       </svg>
-
-      <div className="minimap-legend">
-        {racers.map((r) => {
-          const avatar = getAvatar(r.avatarId);
-          return (
-            <div key={r.id} className={`legend-item ${r.id === playerId ? "me" : ""}`}>
-              <span className="legend-rank">#{r.rank}</span>
-              <span className="legend-icon">{avatar.icon}</span>
-              <span className="legend-name">{r.displayName}</span>
-              <span className="legend-pct">{Math.round((r.progress || 0) * 100)}%</span>
-            </div>
-          );
-        })}
-      </div>
     </aside>
   );
 }

@@ -10,8 +10,10 @@ public class BotRacer implements Racer {
     private final String avatarId;
     private final BotPersonality personality;
     private final List<String> passageWords;
+    private final boolean sabotageEnabled;
     private final double baseTargetWpm;
     private final double phaseOffset;
+    private final RacerEffects effects = new RacerEffects();
 
     private int currentWordIndex = 0;
     private int completedChars = 0;
@@ -20,12 +22,19 @@ public class BotRacer implements Racer {
     private long lastTickMs = 0L;
     private Long finishTimeMs = null;
 
-    public BotRacer(String id, String displayName, BotPersonality personality, List<String> passageWords) {
+    public BotRacer(
+            String id,
+            String displayName,
+            BotPersonality personality,
+            List<String> passageWords,
+            boolean sabotageEnabled
+    ) {
         this.id = id;
         this.displayName = displayName;
         this.avatarId = personality.avatarId();
         this.personality = personality;
         this.passageWords = passageWords;
+        this.sabotageEnabled = sabotageEnabled;
         this.baseTargetWpm = ThreadLocalRandom.current().nextInt(personality.minWpm(), personality.maxWpm() + 1);
         this.phaseOffset = ThreadLocalRandom.current().nextDouble(0, Math.PI * 2);
     }
@@ -42,7 +51,11 @@ public class BotRacer implements Racer {
             return;
         }
 
-        // Occasional micro-stumble so bots feel human rather than linear
+        PowerUpType debuff = effects.activeDebuff(elapsedMs);
+        if (debuff == PowerUpType.FREEZE) {
+            return; // Frozen solid; lastTickMs already updated so no speed burst on thaw
+        }
+
         double stumbleChance = switch (personality) {
             case STEADY -> 0.03;
             case SPRINTER -> 0.09;
@@ -50,6 +63,7 @@ public class BotRacer implements Racer {
         };
         if (ThreadLocalRandom.current().nextDouble() < stumbleChance) {
             totalTypos++;
+            effects.recordWordResult(1, sabotageEnabled);
             return;
         }
 
@@ -60,18 +74,23 @@ public class BotRacer implements Racer {
             case FINISHER -> progress < 0.55 ? 0.82 : 1.30;
         };
 
-        double effectiveWpm = Math.max(20.0, baseTargetWpm * paceMultiplier);
+        if (debuff == PowerUpType.GLITCH) {
+            paceMultiplier *= 0.55;
+        }
+
+        double effectiveWpm = Math.max(15.0, baseTargetWpm * paceMultiplier);
         double charsPerMs = (effectiveWpm * 5.0) / 60_000.0;
         charBucket += charsPerMs * dtMs;
 
         while (currentWordIndex < totalWords) {
-            int wordLen = passageWords.get(currentWordIndex).length() + 1; // +1 for space/newline
+            int wordLen = passageWords.get(currentWordIndex).length() + 1;
             if (charBucket < wordLen) {
                 break;
             }
             charBucket -= wordLen;
             completedChars += wordLen;
             currentWordIndex++;
+            effects.recordWordResult(0, sabotageEnabled);
 
             if (currentWordIndex >= totalWords) {
                 finishTimeMs = Math.max(1L, elapsedMs);
@@ -127,4 +146,7 @@ public class BotRacer implements Racer {
 
     @Override
     public synchronized Long finishTimeMs() { return finishTimeMs; }
+
+    @Override
+    public RacerEffects effects() { return effects; }
 }

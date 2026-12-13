@@ -1,6 +1,7 @@
 package com.clashoftypists.ws.dto;
 
 import com.clashoftypists.engine.passage.Passage;
+import com.clashoftypists.engine.racer.PowerUpType;
 import com.clashoftypists.engine.racer.RacerType;
 
 import java.util.List;
@@ -19,7 +20,12 @@ public final class ServerEvents {
             double accuracy,
             boolean finished,
             Long finishTimeMs,
-            int rank
+            int rank,
+            int cleanStreak,
+            PowerUpType heldPowerUp,
+            PowerUpType activeDebuff,
+            long debuffRemainingMs,
+            long shieldRemainingMs
     ) {}
 
     public record RoomJoined(
@@ -54,6 +60,16 @@ public final class ServerEvents {
     public record TickSnapshot(
             long elapsedMs,
             List<RacerSnapshot> racers
+    ) {}
+
+    public record SabotageEvent(
+            String attackerId,
+            String attackerName,
+            String targetId,
+            String targetName,
+            PowerUpType powerUp,
+            boolean blockedByShield,
+            long durationMs
     ) {}
 
     public record RaceFinished(
