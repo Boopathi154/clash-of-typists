@@ -16,22 +16,31 @@ import java.util.function.BiConsumer;
 @Component
 public class RoomManager {
 
+    public record QuickPlayJoin(RaceRoom room, boolean newlyCreated) {}
+
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private final Map<String, RaceRoom> rooms = new ConcurrentHashMap<>();
     private final PassageBank passageBank = new PassageBank();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4);
+    private final Object quickPlayLock = new Object();
 
-    public RaceRoom createRoom(String mode, boolean sabotageEnabled, BiConsumer<String, WsEnvelope> broadcaster) {
-        String normalizedMode = (mode == null || mode.isBlank()) ? "ENGLISH" : mode.trim().toUpperCase();
+    public RaceRoom createRoom(
+            String mode,
+            boolean sabotageEnabled,
+            boolean publicRoom,
+            BiConsumer<String, WsEnvelope> broadcaster
+    ) {
+        String normalizedMode = normalizeMode(mode);
         String code = generateUniqueCode();
         Passage passage = passageBank.randomForMode(normalizedMode);
-        int trackId = ThreadLocalRandom.current().nextInt(1, 6); // Random minimap track 1-5
+        int trackId = ThreadLocalRandom.current().nextInt(1, 6);
 
         RaceRoom room = new RaceRoom(
                 code,
                 normalizedMode,
                 sabotageEnabled,
+                publicRoom,
                 trackId,
                 passage,
                 scheduler,
@@ -39,6 +48,31 @@ public class RoomManager {
         );
         rooms.put(code, room);
         return room;
+    }
+
+    public QuickPlayJoin joinOrCreateQuickPlay(
+            String mode,
+            boolean sabotageEnabled,
+            String playerId,
+            String displayName,
+            String avatarId,
+            BiConsumer<String, WsEnvelope> broadcaster
+    ) {
+        String normalizedMode = normalizeMode(mode);
+        synchronized (quickPlayLock) {
+            for (RaceRoom candidate : rooms.values()) {
+                if (candidate.canAcceptQuickPlay(normalizedMode, sabotageEnabled)) {
+                    String err = candidate.addHuman(playerId, displayName, avatarId);
+                    if (err == null) {
+                        return new QuickPlayJoin(candidate, false);
+                    }
+                }
+            }
+
+            RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, broadcaster);
+            created.addHuman(playerId, displayName, avatarId);
+            return new QuickPlayJoin(created, true);
+        }
     }
 
     public RaceRoom getRoom(String roomCode) {
@@ -52,6 +86,10 @@ public class RoomManager {
         if (roomCode != null) {
             rooms.remove(roomCode.trim().toUpperCase());
         }
+    }
+
+    private String normalizeMode(String mode) {
+        return (mode == null || mode.isBlank()) ? "ENGLISH" : mode.trim().toUpperCase();
     }
 
     private String generateUniqueCode() {

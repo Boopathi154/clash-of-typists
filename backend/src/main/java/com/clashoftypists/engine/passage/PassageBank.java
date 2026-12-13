@@ -27,8 +27,49 @@ public class PassageBank {
             Passage.of(
                     4,
                     "CODE",
-                    "Java Stream Filter",
-                    "List<String> active = rooms.stream().filter(r -> r.isOpen()).map(r -> r.code()).toList();"
+                    "Java Even Sum",
+                    """
+                    public int sumEven(int[] nums) {
+                        int total = 0;
+                        for (int n : nums) {
+                            if (n % 2 == 0) {
+                                total += n;
+                            }
+                        }
+                        return total;
+                    }
+                    """
+            ),
+            Passage.of(
+                    5,
+                    "CODE",
+                    "Java Binary Search",
+                    """
+                    public int search(int[] arr, int target) {
+                        int lo = 0, hi = arr.length - 1;
+                        while (lo <= hi) {
+                            int mid = lo + (hi - lo) / 2;
+                            if (arr[mid] == target) return mid;
+                            if (arr[mid] < target) lo = mid + 1;
+                            else hi = mid - 1;
+                        }
+                        return -1;
+                    }
+                    """
+            ),
+            Passage.of(
+                    6,
+                    "CODE",
+                    "JS Debounce Helper",
+                    """
+                    function debounce(fn, delay) {
+                        let timer = null;
+                        return (...args) => {
+                            clearTimeout(timer);
+                            timer = setTimeout(() => fn(...args), delay);
+                        };
+                    }
+                    """
             )
     );
 

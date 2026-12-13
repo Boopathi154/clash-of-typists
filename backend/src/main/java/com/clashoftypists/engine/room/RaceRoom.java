@@ -1,6 +1,8 @@
 package com.clashoftypists.engine.room;
 
 import com.clashoftypists.engine.passage.Passage;
+import com.clashoftypists.engine.racer.BotPersonality;
+import com.clashoftypists.engine.racer.BotRacer;
 import com.clashoftypists.engine.racer.HumanRacer;
 import com.clashoftypists.engine.racer.Racer;
 import com.clashoftypists.engine.racer.RacerType;
@@ -12,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -22,12 +25,15 @@ import java.util.function.Consumer;
 public class RaceRoom {
 
     public static final int MAX_PLAYERS = 6;
+    public static final int QUICK_PLAY_TARGET = 4;
+    private static final int QUICK_PLAY_SCAN_SECONDS = 5;
     private static final long TICK_INTERVAL_MS = 150L;
-    private static final long MAX_RACE_DURATION_MS = 180_000L; // 3-minute safety cap
+    private static final long MAX_RACE_DURATION_MS = 180_000L;
 
     private final String roomCode;
     private final String mode;
     private final boolean sabotageEnabled;
+    private final boolean publicRoom;
     private final int trackId;
     private final Passage passage;
     private final ScheduledExecutorService scheduler;
@@ -35,6 +41,7 @@ public class RaceRoom {
 
     private final Map<String, Racer> racers = new ConcurrentHashMap<>();
     private final Set<String> connectedHumans = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger botCounter = new AtomicInteger(0);
 
     private volatile String hostId;
     private volatile RoomState state = RoomState.WAITING;
@@ -45,6 +52,7 @@ public class RaceRoom {
             String roomCode,
             String mode,
             boolean sabotageEnabled,
+            boolean publicRoom,
             int trackId,
             Passage passage,
             ScheduledExecutorService scheduler,
@@ -53,17 +61,27 @@ public class RaceRoom {
         this.roomCode = roomCode;
         this.mode = mode;
         this.sabotageEnabled = sabotageEnabled;
+        this.publicRoom = publicRoom;
         this.trackId = trackId;
         this.passage = passage;
         this.scheduler = scheduler;
         this.broadcaster = broadcaster;
     }
 
+    public synchronized boolean canAcceptQuickPlay(String requestedMode, boolean requestedSabotage) {
+        return publicRoom
+                && state == RoomState.WAITING
+                && mode.equalsIgnoreCase(requestedMode)
+                && sabotageEnabled == requestedSabotage
+                && racers.size() < QUICK_PLAY_TARGET;
+    }
+
     public synchronized String addHuman(String playerId, String displayName, String avatarId) {
         if (state != RoomState.WAITING) {
             return "Race has already started";
         }
-        if (racers.size() >= MAX_PLAYERS) {
+        int limit = publicRoom ? QUICK_PLAY_TARGET : MAX_PLAYERS;
+        if (racers.size() >= limit) {
             return "Room is full";
         }
 
@@ -74,7 +92,89 @@ public class RaceRoom {
         if (hostId == null) {
             hostId = playerId;
         }
-        return null; // null means success
+        return null;
+    }
+
+    public synchronized String addBot(String requesterId, BotPersonality requestedPersonality) {
+        if (state != RoomState.WAITING) {
+            return "Cannot add bots after the race has started";
+        }
+        if (requesterId != null && !requesterId.equals(hostId)) {
+            return "Only the room host can add bots";
+        }
+        if (racers.size() >= MAX_PLAYERS) {
+            return "Room is full";
+        }
+
+        spawnBot(requestedPersonality);
+        broadcaster.accept(new WsEnvelope(
+                "ROSTER_UPDATED",
+                new ServerEvents.RosterUpdated(roomCode, hostId, buildSnapshots(0L))
+        ));
+        return null;
+    }
+
+    private void spawnBot(BotPersonality requestedPersonality) {
+        int index = botCounter.getAndIncrement();
+        BotPersonality[] values = BotPersonality.values();
+        BotPersonality personality = (requestedPersonality != null)
+                ? requestedPersonality
+                : values[index % values.length];
+
+        String botId = "bot_" + UUID.randomUUID().toString().substring(0, 6);
+        String botName = personality.baseName() + " #" + (index + 1);
+        BotRacer bot = new BotRacer(botId, botName, personality, passage.words());
+        racers.put(botId, bot);
+    }
+
+    public synchronized void startMatchmakingScan() {
+        if (!publicRoom || state != RoomState.WAITING || activeTask != null) {
+            return;
+        }
+
+        AtomicInteger secondsLeft = new AtomicInteger(QUICK_PLAY_SCAN_SECONDS);
+        activeTask = scheduler.scheduleAtFixedRate(() -> {
+            try {
+                if (state != RoomState.WAITING || connectedHumans.isEmpty()) {
+                    cancelActiveTask();
+                    return;
+                }
+                int sec = secondsLeft.getAndDecrement();
+                if (sec > 0) {
+                    broadcaster.accept(new WsEnvelope(
+                            "MATCHMAKING_STATUS",
+                            new ServerEvents.MatchmakingStatus(roomCode, sec, connectedHumans.size(), QUICK_PLAY_TARGET)
+                    ));
+                } else {
+                    fillBotsAndStartCountdown();
+                }
+            } catch (Exception e) {
+                System.err.println("Matchmaking scan error in room " + roomCode + ": " + e.getMessage());
+            }
+        }, 0L, 1L, TimeUnit.SECONDS);
+    }
+
+    public synchronized void startImmediatelyIfFull() {
+        if (publicRoom && state == RoomState.WAITING && racers.size() >= QUICK_PLAY_TARGET) {
+            fillBotsAndStartCountdown();
+        }
+    }
+
+    private synchronized void fillBotsAndStartCountdown() {
+        if (state != RoomState.WAITING || connectedHumans.isEmpty()) {
+            return;
+        }
+        cancelActiveTask();
+
+        while (racers.size() < QUICK_PLAY_TARGET) {
+            spawnBot(null);
+        }
+
+        broadcaster.accept(new WsEnvelope(
+                "ROSTER_UPDATED",
+                new ServerEvents.RosterUpdated(roomCode, hostId, buildSnapshots(0L))
+        ));
+        beginCountdownInternal();
     }
 
     public synchronized boolean handleDisconnect(String playerId) {
@@ -96,7 +196,7 @@ public class RaceRoom {
         if (connectedHumans.isEmpty()) {
             cancelActiveTask();
             state = RoomState.FINISHED;
-            return true; // room is now empty and can be deleted
+            return true;
         }
         return false;
     }
@@ -105,10 +205,21 @@ public class RaceRoom {
         if (state != RoomState.WAITING) {
             return "Race already started or finished";
         }
+        if (publicRoom) {
+            return "Quick Play races start automatically after the scan";
+        }
         if (!requesterId.equals(hostId)) {
             return "Only the room host can start the race";
         }
+        beginCountdownInternal();
+        return null;
+    }
 
+    private synchronized void beginCountdownInternal() {
+        if (state != RoomState.WAITING) {
+            return;
+        }
+        cancelActiveTask();
         state = RoomState.COUNTDOWN;
         AtomicInteger secondsLeft = new AtomicInteger(3);
 
@@ -124,8 +235,6 @@ public class RaceRoom {
                 System.err.println("Countdown error in room " + roomCode + ": " + e.getMessage());
             }
         }, 0L, 1L, TimeUnit.SECONDS);
-
-        return null;
     }
 
     private synchronized void beginRace() {
@@ -260,6 +369,7 @@ public class RaceRoom {
     public String hostId() { return hostId; }
     public String mode() { return mode; }
     public boolean sabotageEnabled() { return sabotageEnabled; }
+    public boolean publicRoom() { return publicRoom; }
     public int trackId() { return trackId; }
     public Passage passage() { return passage; }
     public RoomState state() { return state; }

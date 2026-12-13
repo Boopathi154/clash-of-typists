@@ -1,5 +1,6 @@
 package com.clashoftypists.ws;
 
+import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.room.RaceRoom;
 import com.clashoftypists.engine.room.RoomManager;
 import com.clashoftypists.ws.dto.ClientEvents;
@@ -52,6 +53,9 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             switch (type) {
                 case "CREATE_ROOM" -> handleCreateRoom(session, payloadNode);
                 case "JOIN_ROOM" -> handleJoinRoom(session, payloadNode);
+                case "QUICK_PLAY" -> handleQuickPlay(session, payloadNode);
+                case "ADD_BOT" -> handleAddBot(session, payloadNode);
+                case "LEAVE_ROOM" -> detachFromPreviousRoom(session.getId());
                 case "START_RACE" -> handleStartRace(session);
                 case "WORD_CHECKPOINT" -> handleWordCheckpoint(session, payloadNode);
                 default -> sendError(session, "UNKNOWN_EVENT", "Unsupported event type: " + type);
@@ -72,7 +76,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         String displayName = sanitizeName(req.displayName(), playerId);
         String avatarId = sanitizeAvatar(req.avatarId());
 
-        RaceRoom room = roomManager.createRoom(req.mode(), req.sabotageEnabled(), sessionRegistry::broadcastToRoom);
+        RaceRoom room = roomManager.createRoom(req.mode(), req.sabotageEnabled(), false, sessionRegistry::broadcastToRoom);
         room.addHuman(playerId, displayName, avatarId);
         sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
 
@@ -111,6 +115,66 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 "ROSTER_UPDATED",
                 new ServerEvents.RosterUpdated(room.roomCode(), room.hostId(), room.buildSnapshots(0L))
         ));
+    }
+
+    private void handleQuickPlay(WebSocketSession session, JsonNode payloadNode) {
+        ClientEvents.QuickPlay req = (payloadNode != null && !payloadNode.isNull())
+                ? jsonMapper.treeToValue(payloadNode, ClientEvents.QuickPlay.class)
+                : new ClientEvents.QuickPlay(null, null, "ENGLISH", false);
+
+        detachFromPreviousRoom(session.getId());
+
+        String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
+        String displayName = sanitizeName(req.displayName(), playerId);
+        String avatarId = sanitizeAvatar(req.avatarId());
+
+        RoomManager.QuickPlayJoin join = roomManager.joinOrCreateQuickPlay(
+                req.mode(),
+                req.sabotageEnabled(),
+                playerId,
+                displayName,
+                avatarId,
+                sessionRegistry::broadcastToRoom
+        );
+
+        RaceRoom room = join.room();
+        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
+        sendRoomJoined(session, room, playerId);
+
+        if (join.newlyCreated()) {
+            room.startMatchmakingScan();
+        } else {
+            sessionRegistry.broadcastToRoom(room.roomCode(), new WsEnvelope(
+                    "ROSTER_UPDATED",
+                    new ServerEvents.RosterUpdated(room.roomCode(), room.hostId(), room.buildSnapshots(0L))
+            ));
+            room.startImmediatelyIfFull();
+        }
+    }
+
+    private void handleAddBot(WebSocketSession session, JsonNode payloadNode) {
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) {
+            sendError(session, "NOT_IN_ROOM", "Join or create a room first");
+            return;
+        }
+
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) {
+            sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
+            return;
+        }
+
+        BotPersonality personality = null;
+        if (payloadNode != null && !payloadNode.isNull()) {
+            ClientEvents.AddBot req = jsonMapper.treeToValue(payloadNode, ClientEvents.AddBot.class);
+            personality = BotPersonality.fromStringOrDefault(req.personality(), null);
+        }
+
+        String error = room.addBot(binding.playerId(), personality);
+        if (error != null) {
+            sendError(session, "ADD_BOT_FAILED", error);
+        }
     }
 
     private void handleStartRace(WebSocketSession session) {
@@ -182,6 +246,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                         room.trackId(),
                         room.mode(),
                         room.sabotageEnabled(),
+                        room.publicRoom(),
                         room.passage(),
                         room.buildSnapshots(0L)
                 )

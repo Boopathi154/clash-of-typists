@@ -1,0 +1,130 @@
+package com.clashoftypists.engine.racer;
+
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+
+public class BotRacer implements Racer {
+
+    private final String id;
+    private final String displayName;
+    private final String avatarId;
+    private final BotPersonality personality;
+    private final List<String> passageWords;
+    private final double baseTargetWpm;
+    private final double phaseOffset;
+
+    private int currentWordIndex = 0;
+    private int completedChars = 0;
+    private int totalTypos = 0;
+    private double charBucket = 0.0;
+    private long lastTickMs = 0L;
+    private Long finishTimeMs = null;
+
+    public BotRacer(String id, String displayName, BotPersonality personality, List<String> passageWords) {
+        this.id = id;
+        this.displayName = displayName;
+        this.avatarId = personality.avatarId();
+        this.personality = personality;
+        this.passageWords = passageWords;
+        this.baseTargetWpm = ThreadLocalRandom.current().nextInt(personality.minWpm(), personality.maxWpm() + 1);
+        this.phaseOffset = ThreadLocalRandom.current().nextDouble(0, Math.PI * 2);
+    }
+
+    @Override
+    public synchronized void onTick(long elapsedMs, int totalWords) {
+        if (finishTimeMs != null || totalWords <= 0 || currentWordIndex >= totalWords) {
+            return;
+        }
+
+        long dtMs = Math.max(0L, elapsedMs - lastTickMs);
+        lastTickMs = elapsedMs;
+        if (dtMs == 0L) {
+            return;
+        }
+
+        // Occasional micro-stumble so bots feel human rather than linear
+        double stumbleChance = switch (personality) {
+            case STEADY -> 0.03;
+            case SPRINTER -> 0.09;
+            case FINISHER -> 0.05;
+        };
+        if (ThreadLocalRandom.current().nextDouble() < stumbleChance) {
+            totalTypos++;
+            return;
+        }
+
+        double progress = (double) currentWordIndex / totalWords;
+        double paceMultiplier = switch (personality) {
+            case STEADY -> 1.0 + 0.05 * Math.sin((elapsedMs / 1800.0) + phaseOffset);
+            case SPRINTER -> progress < 0.45 ? 1.24 : (progress < 0.80 ? 0.84 : 1.00);
+            case FINISHER -> progress < 0.55 ? 0.82 : 1.30;
+        };
+
+        double effectiveWpm = Math.max(20.0, baseTargetWpm * paceMultiplier);
+        double charsPerMs = (effectiveWpm * 5.0) / 60_000.0;
+        charBucket += charsPerMs * dtMs;
+
+        while (currentWordIndex < totalWords) {
+            int wordLen = passageWords.get(currentWordIndex).length() + 1; // +1 for space/newline
+            if (charBucket < wordLen) {
+                break;
+            }
+            charBucket -= wordLen;
+            completedChars += wordLen;
+            currentWordIndex++;
+
+            if (currentWordIndex >= totalWords) {
+                finishTimeMs = Math.max(1L, elapsedMs);
+                break;
+            }
+        }
+    }
+
+    @Override
+    public String id() { return id; }
+
+    @Override
+    public String displayName() { return displayName; }
+
+    @Override
+    public String avatarId() { return avatarId; }
+
+    @Override
+    public RacerType type() { return RacerType.BOT; }
+
+    @Override
+    public synchronized int currentWordIndex() { return currentWordIndex; }
+
+    @Override
+    public synchronized int totalTypos() { return totalTypos; }
+
+    @Override
+    public synchronized double progress(int totalWords) {
+        if (totalWords <= 0) return 0.0;
+        return Math.min(1.0, (double) currentWordIndex / totalWords);
+    }
+
+    @Override
+    public synchronized int currentWpm(long elapsedMs) {
+        long effectiveTimeMs = (finishTimeMs != null) ? finishTimeMs : elapsedMs;
+        if (effectiveTimeMs < 500 || completedChars == 0) {
+            return 0;
+        }
+        double minutes = effectiveTimeMs / 60_000.0;
+        return (int) Math.round((completedChars / 5.0) / minutes);
+    }
+
+    @Override
+    public synchronized double accuracy() {
+        int totalAttempts = completedChars + totalTypos;
+        if (totalAttempts == 0) return 100.0;
+        double raw = (completedChars * 100.0) / totalAttempts;
+        return Math.round(raw * 10.0) / 10.0;
+    }
+
+    @Override
+    public synchronized boolean isFinished() { return finishTimeMs != null; }
+
+    @Override
+    public synchronized Long finishTimeMs() { return finishTimeMs; }
+}

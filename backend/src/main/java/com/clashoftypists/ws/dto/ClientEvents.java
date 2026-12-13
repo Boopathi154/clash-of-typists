@@ -16,6 +16,15 @@ public final class ClientEvents {
             String avatarId
     ) {}
 
+    public record QuickPlay(
+            String displayName,
+            String avatarId,
+            String mode,
+            boolean sabotageEnabled
+    ) {}
+
+    public record AddBot(String personality) {}
+
     public record StartRace(String roomCode) {}
 
     public record WordCheckpoint(

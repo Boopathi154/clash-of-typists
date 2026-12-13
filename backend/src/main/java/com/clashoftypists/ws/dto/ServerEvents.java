@@ -29,6 +29,7 @@ public final class ServerEvents {
             int trackId,
             String mode,
             boolean sabotageEnabled,
+            boolean publicRoom,
             Passage passage,
             List<RacerSnapshot> racers
     ) {}
@@ -37,6 +38,13 @@ public final class ServerEvents {
             String roomCode,
             String hostId,
             List<RacerSnapshot> racers
+    ) {}
+
+    public record MatchmakingStatus(
+            String roomCode,
+            int secondsLeft,
+            int humanCount,
+            int targetPlayers
     ) {}
 
     public record Countdown(int secondsLeft) {}
