@@ -1,0 +1,209 @@
+package com.clashoftypists.ws;
+
+import com.clashoftypists.engine.room.RaceRoom;
+import com.clashoftypists.engine.room.RoomManager;
+import com.clashoftypists.ws.dto.ClientEvents;
+import com.clashoftypists.ws.dto.ServerEvents;
+import com.clashoftypists.ws.dto.WsEnvelope;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.UUID;
+
+@Component
+public class RaceWebSocketHandler extends TextWebSocketHandler {
+
+    private final RoomManager roomManager;
+    private final SessionRegistry sessionRegistry;
+    private final JsonMapper jsonMapper = JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .build();
+
+    public RaceWebSocketHandler(RoomManager roomManager, SessionRegistry sessionRegistry) {
+        this.roomManager = roomManager;
+        this.sessionRegistry = sessionRegistry;
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) {
+        sessionRegistry.registerSession(session);
+        System.out.println("WS Connected: " + session.getId());
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        try {
+            JsonNode root = jsonMapper.readTree(message.getPayload());
+            JsonNode typeNode = root.get("type");
+            if (typeNode == null || !typeNode.isString()) {
+                sendError(session, "BAD_REQUEST", "Missing event type");
+                return;
+            }
+
+            String type = typeNode.asString().trim().toUpperCase();
+            JsonNode payloadNode = root.get("payload");
+
+            switch (type) {
+                case "CREATE_ROOM" -> handleCreateRoom(session, payloadNode);
+                case "JOIN_ROOM" -> handleJoinRoom(session, payloadNode);
+                case "START_RACE" -> handleStartRace(session);
+                case "WORD_CHECKPOINT" -> handleWordCheckpoint(session, payloadNode);
+                default -> sendError(session, "UNKNOWN_EVENT", "Unsupported event type: " + type);
+            }
+        } catch (Exception e) {
+            sendError(session, "INVALID_PAYLOAD", "Could not process message: " + e.getMessage());
+        }
+    }
+
+    private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
+        ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
+                ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
+                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false);
+
+        detachFromPreviousRoom(session.getId());
+
+        String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
+        String displayName = sanitizeName(req.displayName(), playerId);
+        String avatarId = sanitizeAvatar(req.avatarId());
+
+        RaceRoom room = roomManager.createRoom(req.mode(), req.sabotageEnabled(), sessionRegistry::broadcastToRoom);
+        room.addHuman(playerId, displayName, avatarId);
+        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
+
+        sendRoomJoined(session, room, playerId);
+    }
+
+    private void handleJoinRoom(WebSocketSession session, JsonNode payloadNode) {
+        if (payloadNode == null || payloadNode.isNull()) {
+            sendError(session, "BAD_REQUEST", "Missing payload for JOIN_ROOM");
+            return;
+        }
+
+        ClientEvents.JoinRoom req = jsonMapper.treeToValue(payloadNode, ClientEvents.JoinRoom.class);
+        RaceRoom room = roomManager.getRoom(req.roomCode());
+        if (room == null) {
+            sendError(session, "ROOM_NOT_FOUND", "No active room found for code: " + req.roomCode());
+            return;
+        }
+
+        detachFromPreviousRoom(session.getId());
+
+        String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
+        String displayName = sanitizeName(req.displayName(), playerId);
+        String avatarId = sanitizeAvatar(req.avatarId());
+
+        String error = room.addHuman(playerId, displayName, avatarId);
+        if (error != null) {
+            sendError(session, "JOIN_FAILED", error);
+            return;
+        }
+
+        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
+        sendRoomJoined(session, room, playerId);
+
+        sessionRegistry.broadcastToRoom(room.roomCode(), new WsEnvelope(
+                "ROSTER_UPDATED",
+                new ServerEvents.RosterUpdated(room.roomCode(), room.hostId(), room.buildSnapshots(0L))
+        ));
+    }
+
+    private void handleStartRace(WebSocketSession session) {
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) {
+            sendError(session, "NOT_IN_ROOM", "Join or create a room first");
+            return;
+        }
+
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) {
+            sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
+            return;
+        }
+
+        String error = room.startCountdown(binding.playerId());
+        if (error != null) {
+            sendError(session, "START_FAILED", error);
+        }
+    }
+
+    private void handleWordCheckpoint(WebSocketSession session, JsonNode payloadNode) {
+        if (payloadNode == null || payloadNode.isNull()) {
+            return;
+        }
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) {
+            return;
+        }
+
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) {
+            return;
+        }
+
+        ClientEvents.WordCheckpoint checkpoint = jsonMapper.treeToValue(payloadNode, ClientEvents.WordCheckpoint.class);
+        room.onWordCheckpoint(binding.playerId(), checkpoint.wordIndex(), checkpoint.typos());
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        SessionRegistry.SessionBinding binding = sessionRegistry.unregisterSession(session.getId());
+        cleanupDisconnectedBinding(binding);
+        System.out.println("WS Disconnected: " + session.getId());
+    }
+
+    private void detachFromPreviousRoom(String sessionId) {
+        SessionRegistry.SessionBinding previous = sessionRegistry.unbindFromRoom(sessionId);
+        cleanupDisconnectedBinding(previous);
+    }
+
+    private void cleanupDisconnectedBinding(SessionRegistry.SessionBinding binding) {
+        if (binding == null) {
+            return;
+        }
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room != null && room.handleDisconnect(binding.playerId())) {
+            roomManager.removeRoom(binding.roomCode());
+        }
+    }
+
+    private void sendRoomJoined(WebSocketSession session, RaceRoom room, String playerId) {
+        sessionRegistry.sendToSession(session, new WsEnvelope(
+                "ROOM_JOINED",
+                new ServerEvents.RoomJoined(
+                        room.roomCode(),
+                        playerId,
+                        room.hostId(),
+                        room.trackId(),
+                        room.mode(),
+                        room.sabotageEnabled(),
+                        room.passage(),
+                        room.buildSnapshots(0L)
+                )
+        ));
+    }
+
+    private void sendError(WebSocketSession session, String code, String message) {
+        sessionRegistry.sendToSession(session, new WsEnvelope(
+                "ERROR",
+                new ServerEvents.ErrorEvent(code, message)
+        ));
+    }
+
+    private String sanitizeName(String name, String fallbackId) {
+        if (name == null || name.isBlank()) {
+            return "Guest_" + fallbackId.substring(2, 6);
+        }
+        String trimmed = name.trim();
+        return trimmed.length() > 24 ? trimmed.substring(0, 24) : trimmed;
+    }
+
+    private String sanitizeAvatar(String avatarId) {
+        return (avatarId == null || avatarId.isBlank()) ? "avatar_01" : avatarId.trim();
+    }
+}
