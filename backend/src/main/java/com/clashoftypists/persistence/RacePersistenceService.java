@@ -45,9 +45,11 @@ public class RacePersistenceService {
     public RacePersistenceService(RaceRunRepository repository) {
         this.repository = repository;
     }
-
     public void saveCompletedHumans(RaceRoom room, List<HumanRacer> finishedHumans) {
         Passage passage = room.passage();
+        if (passage.id() <= 0) {
+            return; // Custom passages are ephemeral and excluded from global leaderboards
+        }
         for (HumanRacer human : finishedHumans) {
             if (!human.isFinished() || human.finishTimeMs() == null) {
                 continue;
@@ -74,6 +76,9 @@ public class RacePersistenceService {
     }
 
     public Optional<GhostRacer> loadRecordGhost(Passage passage) {
+        if (passage.id() <= 0) {
+            return Optional.empty();
+        }
         return repository.findFirstByPassageIdOrderByFinishTimeMsAsc(passage.id())
                 .flatMap(entity -> toGhostRacer(entity, passage));
     }

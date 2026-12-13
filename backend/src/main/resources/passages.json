@@ -1,0 +1,102 @@
+[
+  {
+    "mode": "ENGLISH",
+    "title": "Speed & Precision",
+    "content": "Fast fingers win the first corner, but calm accuracy wins the race when the pressure climbs and rival typists start launching power-ups down the final straight."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Backend Flow",
+    "content": "A clean server loop ticks steadily every hundred milliseconds, keeping every racer synced across the wire while shields shatter and frozen keyboards thaw just in time."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Late Night Build",
+    "content": "Great software is rarely written in one giant leap; it is built one working loop at a time, tested under load, refined with patience, and shipped clean."
+  },
+  {
+    "mode": "CODE",
+    "title": "Java Even Sum",
+    "content": "public int sumEven(int[] nums) {\n    int total = 0;\n    for (int n : nums) {\n        if (n % 2 == 0) {\n            total += n;\n        }\n    }\n    return total;\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "Java Binary Search",
+    "content": "public int search(int[] arr, int target) {\n    int lo = 0, hi = arr.length - 1;\n    while (lo <= hi) {\n        int mid = lo + (hi - lo) / 2;\n        if (arr[mid] == target) return mid;\n        if (arr[mid] < target) lo = mid + 1;\n        else hi = mid - 1;\n    }\n    return -1;\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "JS Debounce Helper",
+    "content": "function debounce(fn, delay) {\n    let timer = null;\n    return (...args) => {\n        clearTimeout(timer);\n        timer = setTimeout(() => fn(...args), delay);\n    };\n}"
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Rhythm Over Panic",
+    "content": "Rushing through a sentence rarely makes you faster; steady rhythm, soft keystrokes, and glancing two words ahead carry you across the finish line without a single stumble."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Monsoon Coffee",
+    "content": "Rain drummed lightly against the balcony railing while dark coffee steamed beside the keyboard, turning a quiet afternoon into the sharpest coding session of the entire week."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Zero Latency",
+    "content": "Every packet races from browser to server and back before you even blink, stitching players across different cities into one shared track that feels completely instantaneous."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Endgame Focus",
+    "content": "When the clock drops under ten seconds and two rivals sit right on your bumper, ignoring the progress bar and trusting your muscle memory is the only move left."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Clean Architecture",
+    "content": "Good abstractions stay invisible until you need to change a database or add a new game mode, and suddenly a morning of refactoring turns into a ten-minute edit."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Chasing the Ghost",
+    "content": "Nothing exposes your bad habits faster than racing your own fastest replay, watching a translucent shadow surge past every corner where you hesitated for half a beat."
+  },
+  {
+    "mode": "ENGLISH",
+    "title": "Small Habits",
+    "content": "Progress looks invisible on any single Tuesday, yet stack thirty focused sessions in a row and the problems that once felt impossible start looking almost routine."
+  },
+  {
+    "mode": "CODE",
+    "title": "Java Two Sum",
+    "content": "public int[] twoSum(int[] nums, int target) {\n    Map<Integer, Integer> seen = new HashMap<>();\n    for (int i = 0; i < nums.length; i++) {\n        int need = target - nums[i];\n        if (seen.containsKey(need)) {\n            return new int[] { seen.get(need), i };\n        }\n        seen.put(nums[i], i);\n    }\n    return new int[0];\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "Java Valid Palindrome",
+    "content": "public boolean isPalindrome(String s) {\n    int left = 0, right = s.length() - 1;\n    while (left < right) {\n        if (s.charAt(left) != s.charAt(right)) {\n            return false;\n        }\n        left++;\n        right--;\n    }\n    return true;\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "Python Merge Intervals",
+    "content": "def merge_intervals(intervals):\n    intervals.sort(key=lambda x: x[0])\n    merged = []\n    for start, end in intervals:\n        if not merged or start > merged[-1][1]:\n            merged.append([start, end])\n        else:\n            merged[-1][1] = max(merged[-1][1], end)\n    return merged"
+  },
+  {
+    "mode": "CODE",
+    "title": "JS Retry Fetch",
+    "content": "async function fetchRetry(url, tries = 3) {\n    for (let i = 0; i < tries; i++) {\n        const res = await fetch(url);\n        if (res.ok) return res.json();\n    }\n    throw new Error('Request failed');\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "C++ Kadane Max Subarray",
+    "content": "int maxSubArray(vector<int>& nums) {\n    int best = nums[0], cur = nums[0];\n    for (size_t i = 1; i < nums.size(); i++) {\n        cur = max(nums[i], cur + nums[i]);\n        best = max(best, cur);\n    }\n    return best;\n}"
+  },
+  {
+    "mode": "CODE",
+    "title": "SQL Top Racers Query",
+    "content": "SELECT display_name, MAX(wpm) AS best_wpm, COUNT(*) AS races\nFROM race_runs\nWHERE mode = 'CODE'\nGROUP BY display_name\nORDER BY best_wpm DESC\nLIMIT 10;"
+  },
+  {
+    "mode": "CODE",
+    "title": "Java LRU Cache Put",
+    "content": "public void put(int key, int val) {\n    if (map.containsKey(key)) {\n        remove(map.get(key));\n    }\n    Node node = new Node(key, val);\n    insertFront(node);\n    map.put(key, node);\n    if (map.size() > capacity) {\n        evictTail();\n    }\n}"
+  }
+]

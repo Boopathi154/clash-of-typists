@@ -126,7 +126,8 @@ body {
 }
 
 input,
-select {
+select,
+textarea {
   background: #0f172a;
   color: #f8fafc;
   border: 1px solid #475569;
@@ -134,11 +135,47 @@ select {
   padding: 10px 12px;
   font-size: 0.95rem;
   outline: none;
+  font-family: inherit;
 }
 
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   border-color: #38bdf8;
+}
+
+textarea {
+  resize: vertical;
+  min-height: 110px;
+  line-height: 1.5;
+}
+
+textarea.code-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88rem;
+  tab-size: 4;
+}
+
+.custom-passage-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #020617;
+  border: 1px solid #334155;
+  border-radius: 10px;
+}
+
+.char-counter {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  color: #94a3b8;
+}
+
+.char-counter .over-limit {
+  color: #f87171;
+  font-weight: 700;
 }
 
 .chaos-toggle {
@@ -268,6 +305,7 @@ select:focus {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+  align-items: start;
 }
 
 .subcard {
@@ -560,6 +598,12 @@ button.mini-btn:hover:not(:disabled) {
   color: #e2e8f0;
   border-color: #94a3b8;
   border-style: dashed;
+}
+
+.badge.custom {
+  color: #fcd34d;
+  border-color: #d97706;
+  background: #451a03;
 }
 
 .badge.public {

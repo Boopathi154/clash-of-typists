@@ -4,6 +4,7 @@ import { PLAYER_AVATARS, getAvatar } from "./data/avatars";
 
 const API_BASE = "http://localhost:8080";
 const WS_URL = "ws://localhost:8080/ws/race";
+const MAX_CUSTOM_CHARS = 1200;
 
 const POWERUP_META = {
   GLITCH: { icon: "👾", label: "GLITCH" },
@@ -104,8 +105,14 @@ export default function App() {
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
 
+  // Dynamic passages & custom passage state
+  const [passages, setPassages] = useState([]);
+  const [selectedPassageChoice, setSelectedPassageChoice] = useState("RANDOM"); // RANDOM | CUSTOM | "<id>"
+  const [customTitle, setCustomTitle] = useState("");
+  const [customContent, setCustomContent] = useState("");
+
   // Lobby stats state
-  const [statsTab, setStatsTab] = useState("LEADERBOARD"); // LEADERBOARD | PROFILE
+  const [statsTab, setStatsTab] = useState("LEADERBOARD");
   const [lbFilter, setLbFilter] = useState("ALL");
   const [leaderboard, setLeaderboard] = useState([]);
   const [playerProfile, setPlayerProfile] = useState(null);
@@ -135,6 +142,23 @@ export default function App() {
     () => buildCodeLines(passage),
     [passage]
   );
+
+  // Fetch curated passages for the selected mode
+  useEffect(() => {
+    if (!connected) return;
+    let cancelled = false;
+    fetch(`${API_BASE}/api/passages?mode=${encodeURIComponent(mode)}`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (!cancelled) {
+          setPassages(Array.isArray(data) ? data : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, mode]);
 
   const fetchStats = useCallback(async () => {
     setStatsLoading(true);
@@ -291,7 +315,6 @@ export default function App() {
   const heldPowerUp = myRacer?.heldPowerUp || null;
   const cleanStreak = myRacer?.cleanStreak || 0;
 
-  // Guaranteed cursor auto-focus after React unlocks the input on RACE_STARTED or FREEZE thaw
   useEffect(() => {
     if (phase !== "RACING" || localFinished || isFrozen) return;
     const rafId = requestAnimationFrame(() => {
@@ -309,6 +332,25 @@ export default function App() {
     ws.send(JSON.stringify({ type, payload }));
   }
 
+  function handleModeChange(nextMode) {
+    setMode(nextMode);
+    setSelectedPassageChoice((prev) => (prev === "CUSTOM" ? "CUSTOM" : "RANDOM"));
+  }
+
+  function handleCustomTextareaKeyDown(e) {
+    if (e.key === "Tab" && mode === "CODE") {
+      e.preventDefault();
+      const target = e.target;
+      const start = target.selectionStart;
+      const end = target.selectionEnd;
+      const next = `${customContent.slice(0, start)}    ${customContent.slice(end)}`;
+      setCustomContent(next);
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = start + 4;
+      });
+    }
+  }
+
   function handleQuickPlay() {
     setError("");
     sendEvent("QUICK_PLAY", {
@@ -320,14 +362,34 @@ export default function App() {
   }
 
   function handleCreateRoom() {
+    const isCustom = selectedPassageChoice === "CUSTOM";
+    if (isCustom) {
+      const trimmed = customContent.trim();
+      if (!trimmed) {
+        setError("Paste some custom text or code first.");
+        return;
+      }
+      if (customContent.length > MAX_CUSTOM_CHARS) {
+        setError(`Custom passage must be under ${MAX_CUSTOM_CHARS} characters.`);
+        return;
+      }
+    }
+
+    const chosenPassageId =
+      !isCustom && selectedPassageChoice !== "RANDOM"
+        ? Number(selectedPassageChoice)
+        : null;
+
     setError("");
     sendEvent("CREATE_ROOM", {
       displayName: displayName.trim(),
       avatarId,
       mode,
       sabotageEnabled: lobbySabotage,
-      passageId: null,
+      passageId: chosenPassageId,
       spawnRecordGhost: false,
+      customTitle: isCustom ? customTitle.trim() : null,
+      customContent: isCustom ? customContent : null,
     });
   }
 
@@ -340,6 +402,8 @@ export default function App() {
       sabotageEnabled: Boolean(sabotageOn),
       passageId: targetPassageId,
       spawnRecordGhost: true,
+      customTitle: null,
+      customContent: null,
     });
   }
 
@@ -522,6 +586,7 @@ export default function App() {
     typedValue.length > 0 && !activeWord.startsWith(typedValue);
   const isHost = playerId && playerId === hostId;
   const isCodeMode = passage?.mode === "CODE";
+  const isCustomPassage = Boolean(passage && passage.id <= 0);
   const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
   const roomHasGhost = racers.some((r) => r.type === "GHOST");
 
@@ -551,7 +616,7 @@ export default function App() {
               </div>
               <div className="field">
                 <label>Mode</label>
-                <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <select value={mode} onChange={(e) => handleModeChange(e.target.value)}>
                   <option value="ENGLISH">English Passage</option>
                   <option value="CODE">Developer Code Mode (Auto-Indent)</option>
                 </select>
@@ -620,16 +685,70 @@ export default function App() {
             <div className="actions-grid">
               <div className="subcard">
                 <h3>Host a Private Room</h3>
-                <p style={{ color: "#94a3b8", fontSize: "0.88rem" }}>
-                  Invite friends with a 6-letter code, add AI bots, or race a saved Record Ghost.
-                </p>
+                <div className="field">
+                  <label>Passage ({passages.length} curated)</label>
+                  <select
+                    value={selectedPassageChoice}
+                    onChange={(e) => setSelectedPassageChoice(e.target.value)}
+                  >
+                    <option value="RANDOM">🎲 Random {mode} Passage</option>
+                    <option value="CUSTOM">✏️ Custom Text / Code...</option>
+                    {passages.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.title} ({p.tokenCount} tokens)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedPassageChoice === "CUSTOM" && (
+                  <div className="custom-passage-box">
+                    <input
+                      value={customTitle}
+                      onChange={(e) => setCustomTitle(e.target.value)}
+                      maxLength={48}
+                      placeholder={
+                        mode === "CODE"
+                          ? "Title (e.g. My QuickSort)"
+                          : "Title (e.g. Speed Drill)"
+                      }
+                    />
+                    <textarea
+                      className={mode === "CODE" ? "code-textarea" : ""}
+                      value={customContent}
+                      onChange={(e) => setCustomContent(e.target.value)}
+                      onKeyDown={handleCustomTextareaKeyDown}
+                      placeholder={
+                        mode === "CODE"
+                          ? "Paste or type custom code here (Tab inserts 4 spaces)..."
+                          : "Paste or type custom text here (min 4 words)..."
+                      }
+                    />
+                    <div className="char-counter">
+                      <span>Unranked · Excluded from Global Leaderboard</span>
+                      <span
+                        className={
+                          customContent.length > MAX_CUSTOM_CHARS ? "over-limit" : ""
+                        }
+                      >
+                        {customContent.length}/{MAX_CUSTOM_CHARS}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <button onClick={handleCreateRoom} disabled={!connected}>
-                  Create Private Room
+                  {selectedPassageChoice === "CUSTOM"
+                    ? "Create Custom Room"
+                    : "Create Private Room"}
                 </button>
               </div>
 
               <div className="subcard">
                 <h3>Join Existing Room</h3>
+                <p style={{ color: "#94a3b8", fontSize: "0.86rem" }}>
+                  Enter a friend&apos;s 6-character code to race the exact same passage or custom snippet.
+                </p>
                 <input
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
@@ -848,6 +967,7 @@ export default function App() {
                     </button>
                   )}
                   <span className="badge">{passage?.mode}</span>
+                  {isCustomPassage && <span className="badge custom">CUSTOM</span>}
                   {publicRoom && <span className="badge public">QUICK PLAY</span>}
                   {roomSabotage && <span className="badge chaos">CHAOS MODE</span>}
                 </div>
@@ -900,13 +1020,15 @@ export default function App() {
                   >
                     + 🎯 ClutchBot
                   </button>
-                  <button
-                    className="ghost-btn"
-                    onClick={handleAddGhost}
-                    disabled={racers.length >= 6 || roomHasGhost}
-                  >
-                    {roomHasGhost ? "👻 Ghost Ready" : "+ 👻 Record Ghost"}
-                  </button>
+                  {!isCustomPassage && (
+                    <button
+                      className="ghost-btn"
+                      onClick={handleAddGhost}
+                      disabled={racers.length >= 6 || roomHasGhost}
+                    >
+                      {roomHasGhost ? "👻 Ghost Ready" : "+ 👻 Record Ghost"}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1205,7 +1327,7 @@ export default function App() {
                   </tbody>
                 </table>
                 <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                  {passage && (
+                  {passage && !isCustomPassage && (
                     <button
                       className="ghost-btn"
                       onClick={() =>

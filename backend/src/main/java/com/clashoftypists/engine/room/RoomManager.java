@@ -1,7 +1,7 @@
 package com.clashoftypists.engine.room;
 
 import com.clashoftypists.engine.passage.Passage;
-import com.clashoftypists.engine.passage.PassageBank;
+import com.clashoftypists.persistence.PassageService;
 import com.clashoftypists.persistence.RacePersistenceService;
 import com.clashoftypists.ws.dto.WsEnvelope;
 import jakarta.annotation.PreDestroy;
@@ -22,12 +22,13 @@ public class RoomManager {
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private final Map<String, RaceRoom> rooms = new ConcurrentHashMap<>();
-    private final PassageBank passageBank = new PassageBank();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4);
     private final Object quickPlayLock = new Object();
+    private final PassageService passageService;
     private final RacePersistenceService persistenceService;
 
-    public RoomManager(RacePersistenceService persistenceService) {
+    public RoomManager(PassageService passageService, RacePersistenceService persistenceService) {
+        this.passageService = passageService;
         this.persistenceService = persistenceService;
     }
 
@@ -36,14 +37,20 @@ public class RoomManager {
             boolean sabotageEnabled,
             boolean publicRoom,
             Integer requestedPassageId,
+            Passage customPassage,
             BiConsumer<String, WsEnvelope> broadcaster
     ) {
-        Passage selected = (requestedPassageId != null)
-                ? passageBank.findById(requestedPassageId)
-                : null;
-        String normalizedMode = (selected != null) ? selected.mode() : normalizeMode(mode);
-        Passage passage = (selected != null) ? selected : passageBank.randomForMode(normalizedMode);
+        Passage passage;
+        if (customPassage != null) {
+            passage = customPassage;
+        } else if (requestedPassageId != null) {
+            Passage found = passageService.findById(requestedPassageId);
+            passage = (found != null) ? found : passageService.randomForMode(mode);
+        } else {
+            passage = passageService.randomForMode(mode);
+        }
 
+        String normalizedMode = passage.mode();
         String code = generateUniqueCode();
         int trackId = ThreadLocalRandom.current().nextInt(1, 6);
 
@@ -81,7 +88,7 @@ public class RoomManager {
                 }
             }
 
-            RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, null, broadcaster);
+            RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, null, null, broadcaster);
             created.addHuman(playerId, displayName, avatarId);
             return new QuickPlayJoin(created, true);
         }

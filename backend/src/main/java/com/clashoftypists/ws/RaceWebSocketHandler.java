@@ -1,9 +1,11 @@
 package com.clashoftypists.ws;
 
+import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.racer.GhostRacer;
 import com.clashoftypists.engine.room.RaceRoom;
 import com.clashoftypists.engine.room.RoomManager;
+import com.clashoftypists.persistence.PassageService;
 import com.clashoftypists.persistence.RacePersistenceService;
 import com.clashoftypists.ws.dto.ClientEvents;
 import com.clashoftypists.ws.dto.ServerEvents;
@@ -25,6 +27,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
 
     private final RoomManager roomManager;
     private final SessionRegistry sessionRegistry;
+    private final PassageService passageService;
     private final RacePersistenceService persistenceService;
     private final JsonMapper jsonMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
@@ -33,10 +36,12 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     public RaceWebSocketHandler(
             RoomManager roomManager,
             SessionRegistry sessionRegistry,
+            PassageService passageService,
             RacePersistenceService persistenceService
     ) {
         this.roomManager = roomManager;
         this.sessionRegistry = sessionRegistry;
+        this.passageService = passageService;
         this.persistenceService = persistenceService;
     }
 
@@ -79,7 +84,17 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
-                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false);
+                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null);
+
+        Passage customPassage = null;
+        if (req.customContent() != null && !req.customContent().isBlank()) {
+            try {
+                customPassage = passageService.buildCustomPassage(req.mode(), req.customTitle(), req.customContent());
+            } catch (IllegalArgumentException ex) {
+                sendError(session, "INVALID_CUSTOM_PASSAGE", ex.getMessage());
+                return;
+            }
+        }
 
         detachFromPreviousRoom(session.getId());
 
@@ -92,11 +107,12 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 req.sabotageEnabled(),
                 false,
                 req.passageId(),
+                customPassage,
                 sessionRegistry::broadcastToRoom
         );
         room.addHuman(playerId, displayName, avatarId);
 
-        if (req.spawnRecordGhost()) {
+        if (req.spawnRecordGhost() && customPassage == null) {
             persistenceService.loadRecordGhost(room.passage())
                     .ifPresent(ghost -> room.addGhost(null, ghost, false));
         }
@@ -209,6 +225,11 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         RaceRoom room = roomManager.getRoom(binding.roomCode());
         if (room == null) {
             sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
+            return;
+        }
+
+        if (room.passage().id() <= 0) {
+            sendError(session, "NO_GHOST_CUSTOM", "Record ghosts are only available on official curated passages.");
             return;
         }
 

@@ -9,7 +9,9 @@ public final class ClientEvents {
             String mode,
             boolean sabotageEnabled,
             Integer passageId,
-            boolean spawnRecordGhost
+            boolean spawnRecordGhost,
+            String customTitle,
+            String customContent
     ) {}
 
     public record JoinRoom(
