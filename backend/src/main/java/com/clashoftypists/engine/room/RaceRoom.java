@@ -34,6 +34,7 @@ public class RaceRoom {
     private static final int QUICK_PLAY_SCAN_SECONDS = 5;
     private static final long TICK_INTERVAL_MS = 150L;
     private static final long MAX_RACE_DURATION_MS = 180_000L;
+    private static final long RECONNECT_GRACE_SECONDS = 10L;
 
     private static final long GLITCH_DURATION_MS = 3_500L;
     private static final long FREEZE_DURATION_MS = 1_800L;
@@ -48,9 +49,11 @@ public class RaceRoom {
     private final ScheduledExecutorService scheduler;
     private final Consumer<WsEnvelope> broadcaster;
     private final BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted;
+    private final Runnable onRoomAbandoned;
 
     private final Map<String, Racer> racers = new ConcurrentHashMap<>();
     private final Set<String> connectedHumans = ConcurrentHashMap.newKeySet();
+    private final Map<String, ScheduledFuture<?>> disconnectTimers = new ConcurrentHashMap<>();
     private final AtomicInteger botCounter = new AtomicInteger(0);
 
     private volatile String hostId;
@@ -67,7 +70,8 @@ public class RaceRoom {
             Passage passage,
             ScheduledExecutorService scheduler,
             Consumer<WsEnvelope> broadcaster,
-            BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted
+            BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted,
+            Runnable onRoomAbandoned
     ) {
         this.roomCode = roomCode;
         this.mode = mode;
@@ -78,6 +82,7 @@ public class RaceRoom {
         this.scheduler = scheduler;
         this.broadcaster = broadcaster;
         this.onRaceCompleted = onRaceCompleted;
+        this.onRoomAbandoned = onRoomAbandoned;
     }
 
     public synchronized boolean canAcceptQuickPlay(String requestedMode, boolean requestedSabotage) {
@@ -88,7 +93,7 @@ public class RaceRoom {
                 && racers.size() < QUICK_PLAY_TARGET;
     }
 
-    public synchronized String addHuman(String playerId, String displayName, String avatarId) {
+    public synchronized String addHuman(String playerId, Long userId, String displayName, String avatarId) {
         if (state != RoomState.WAITING) {
             return "Race has already started";
         }
@@ -97,7 +102,7 @@ public class RaceRoom {
             return "Room is full";
         }
 
-        HumanRacer human = new HumanRacer(playerId, displayName, avatarId);
+        HumanRacer human = new HumanRacer(playerId, userId, displayName, avatarId);
         racers.put(playerId, human);
         connectedHumans.add(playerId);
 
@@ -105,6 +110,28 @@ public class RaceRoom {
             hostId = playerId;
         }
         return null;
+    }
+
+    public synchronized HumanRacer reconnectHuman(String reconnectToken) {
+        if (reconnectToken == null || reconnectToken.isBlank() || state == RoomState.FINISHED) {
+            return null;
+        }
+        for (Racer r : racers.values()) {
+            if (r instanceof HumanRacer human && reconnectToken.equals(human.reconnectToken())) {
+                ScheduledFuture<?> pending = disconnectTimers.remove(human.id());
+                if (pending != null) {
+                    pending.cancel(false);
+                }
+                connectedHumans.add(human.id());
+                return human;
+            }
+        }
+        return null;
+    }
+
+    public HumanRacer getHuman(String playerId) {
+        Racer r = racers.get(playerId);
+        return (r instanceof HumanRacer h) ? h : null;
     }
 
     public synchronized String addBot(String requesterId, BotPersonality requestedPersonality) {
@@ -229,14 +256,36 @@ public class RaceRoom {
                         new ServerEvents.RosterUpdated(roomCode, hostId, buildSnapshots(0L))
                 ));
             }
+            if (connectedHumans.isEmpty()) {
+                cancelActiveTask();
+                state = RoomState.FINISHED;
+                return true;
+            }
+            return false;
         }
 
-        if (connectedHumans.isEmpty()) {
-            cancelActiveTask();
-            state = RoomState.FINISHED;
-            return true;
+        if (state == RoomState.COUNTDOWN || state == RoomState.RACING) {
+            ScheduledFuture<?> existing = disconnectTimers.remove(playerId);
+            if (existing != null) {
+                existing.cancel(false);
+            }
+            ScheduledFuture<?> graceTask = scheduler.schedule(() -> {
+                synchronized (RaceRoom.this) {
+                    disconnectTimers.remove(playerId);
+                    if (connectedHumans.isEmpty() && disconnectTimers.isEmpty() && state != RoomState.FINISHED) {
+                        cancelActiveTask();
+                        state = RoomState.FINISHED;
+                        if (onRoomAbandoned != null) {
+                            onRoomAbandoned.run();
+                        }
+                    }
+                }
+            }, RECONNECT_GRACE_SECONDS, TimeUnit.SECONDS);
+            disconnectTimers.put(playerId, graceTask);
+            return false;
         }
-        return false;
+
+        return connectedHumans.isEmpty();
     }
 
     public synchronized String startCountdown(String requesterId) {
@@ -313,7 +362,7 @@ public class RaceRoom {
         boolean accepted = human.recordWordCheckpoint(wordIndex, wordLength, serverElapsedMs, typos, words.size());
         if (accepted) {
             human.effects().recordWordResult(typos, sabotageEnabled);
-            if (allConnectedHumansFinished()) {
+            if (allActiveHumansFinished()) {
                 finishRace();
             }
         }
@@ -425,7 +474,6 @@ public class RaceRoom {
                 racer.onTick(elapsedMs, totalWords);
             }
 
-            // Lowered bot firing rate (5% per 150ms tick) so bots don't chain-freeze players
             if (sabotageEnabled) {
                 for (Racer racer : racers.values()) {
                     if (racer.type() == RacerType.BOT
@@ -440,7 +488,7 @@ public class RaceRoom {
             List<ServerEvents.RacerSnapshot> snapshots = buildSnapshots(elapsedMs);
             broadcaster.accept(new WsEnvelope("TICK_SNAPSHOT", new ServerEvents.TickSnapshot(elapsedMs, snapshots)));
 
-            if (allConnectedHumansFinished() || elapsedMs >= MAX_RACE_DURATION_MS) {
+            if (allActiveHumansFinished() || elapsedMs >= MAX_RACE_DURATION_MS) {
                 finishRace();
             }
         } catch (Exception e) {
@@ -454,8 +502,9 @@ public class RaceRoom {
         }
         state = RoomState.FINISHED;
         cancelActiveTask();
+        disconnectTimers.values().forEach(f -> f.cancel(false));
+        disconnectTimers.clear();
 
-        // Persist finished human runs before broadcasting RACE_FINISHED so rematch ghosts & leaderboards update immediately
         if (onRaceCompleted != null) {
             List<HumanRacer> finishedHumans = racers.values().stream()
                     .filter(r -> r instanceof HumanRacer && r.isFinished())
@@ -466,14 +515,17 @@ public class RaceRoom {
             }
         }
 
-        long elapsedMs = (raceStartEpochMs > 0) ? (System.currentTimeMillis() - raceStartEpochMs) : 0L;
+        long elapsedMs = currentElapsedMs();
         List<ServerEvents.RacerSnapshot> finalResults = buildSnapshots(elapsedMs);
         broadcaster.accept(new WsEnvelope("RACE_FINISHED", new ServerEvents.RaceFinished(roomCode, finalResults)));
     }
 
-    private boolean allConnectedHumansFinished() {
-        if (connectedHumans.isEmpty()) {
+    private boolean allActiveHumansFinished() {
+        if (connectedHumans.isEmpty() && disconnectTimers.isEmpty()) {
             return true;
+        }
+        if (!disconnectTimers.isEmpty()) {
+            return false; // Wait for disconnected player's 10s grace window
         }
         for (String humanId : connectedHumans) {
             Racer racer = racers.get(humanId);
@@ -519,10 +571,15 @@ public class RaceRoom {
                     fx.heldPowerUp(),
                     fx.activeDebuff(elapsedMs),
                     fx.debuffRemainingMs(elapsedMs),
-                    fx.shieldRemainingMs(elapsedMs)
+                    fx.shieldRemainingMs(elapsedMs),
+                    r.isFlagged()
             ));
         }
         return snapshots;
+    }
+
+    public long currentElapsedMs() {
+        return (raceStartEpochMs > 0) ? Math.max(0L, System.currentTimeMillis() - raceStartEpochMs) : 0L;
     }
 
     private void cancelActiveTask() {

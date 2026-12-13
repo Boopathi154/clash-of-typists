@@ -25,13 +25,18 @@ public final class ServerEvents {
             PowerUpType heldPowerUp,
             PowerUpType activeDebuff,
             long debuffRemainingMs,
-            long shieldRemainingMs
+            long shieldRemainingMs,
+            boolean flagged
     ) {}
 
     public record RoomJoined(
             String roomCode,
             String playerId,
             String hostId,
+            String reconnectToken,
+            String roomState,
+            int currentWordIndex,
+            long elapsedMs,
             int trackId,
             String mode,
             boolean sabotageEnabled,

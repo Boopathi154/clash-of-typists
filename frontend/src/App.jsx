@@ -5,6 +5,8 @@ import { PLAYER_AVATARS, getAvatar } from "./data/avatars";
 const API_BASE = "http://localhost:8080";
 const WS_URL = "ws://localhost:8080/ws/race";
 const MAX_CUSTOM_CHARS = 1200;
+const AUTH_TOKEN_KEY = "cot_auth_token";
+const RECONNECT_KEY = "cot_reconnect_session";
 
 const POWERUP_META = {
   GLITCH: { icon: "👾", label: "GLITCH" },
@@ -86,6 +88,35 @@ function formatSabotageMessage(ev) {
   };
 }
 
+function saveReconnectSession(roomCode, reconnectToken) {
+  if (!roomCode || !reconnectToken) return;
+  try {
+    sessionStorage.setItem(
+      RECONNECT_KEY,
+      JSON.stringify({ roomCode, reconnectToken })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadReconnectSession() {
+  try {
+    const raw = sessionStorage.getItem(RECONNECT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearReconnectSession() {
+  try {
+    sessionStorage.removeItem(RECONNECT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export default function App() {
   const wsRef = useRef(null);
   const inputRef = useRef(null);
@@ -94,6 +125,19 @@ export default function App() {
 
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
+  const [infoBanner, setInfoBanner] = useState("");
+
+  // Auth state (Guest by default; optional verified JWT account)
+  const [authToken, setAuthToken] = useState(() => localStorage.getItem(AUTH_TOKEN_KEY) || "");
+  const [authUser, setAuthUser] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authTab, setAuthTab] = useState("LOGIN"); // LOGIN | REGISTER
+  const [authUsername, setAuthUsername] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authIdentifier, setAuthIdentifier] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
 
   // Lobby form state
   const [displayName, setDisplayName] = useState(
@@ -107,7 +151,7 @@ export default function App() {
 
   // Dynamic passages & custom passage state
   const [passages, setPassages] = useState([]);
-  const [selectedPassageChoice, setSelectedPassageChoice] = useState("RANDOM"); // RANDOM | CUSTOM | "<id>"
+  const [selectedPassageChoice, setSelectedPassageChoice] = useState("RANDOM");
   const [customTitle, setCustomTitle] = useState("");
   const [customContent, setCustomContent] = useState("");
 
@@ -143,6 +187,35 @@ export default function App() {
     [passage]
   );
 
+  // Restore JWT session on page load
+  useEffect(() => {
+    if (!authToken) {
+      setAuthUser(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`${API_BASE}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((user) => {
+        if (cancelled) return;
+        if (user && user.username) {
+          setAuthUser(user);
+          setDisplayName(user.username);
+          if (user.avatarId) setAvatarId(user.avatarId);
+        } else {
+          localStorage.removeItem(AUTH_TOKEN_KEY);
+          setAuthToken("");
+          setAuthUser(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
   // Fetch curated passages for the selected mode
   useEffect(() => {
     if (!connected) return;
@@ -170,7 +243,7 @@ export default function App() {
         setLeaderboard(await lbRes.json());
       }
 
-      const trimmedName = displayName.trim();
+      const trimmedName = (authUser?.username || displayName).trim();
       if (trimmedName) {
         const profRes = await fetch(
           `${API_BASE}/api/stats/player/${encodeURIComponent(trimmedName)}`
@@ -186,7 +259,7 @@ export default function App() {
     } finally {
       setStatsLoading(false);
     }
-  }, [lbFilter, displayName]);
+  }, [lbFilter, displayName, authUser]);
 
   useEffect(() => {
     if (phase !== "LOBBY" || !connected) return;
@@ -201,9 +274,22 @@ export default function App() {
     wsRef.current = ws;
 
     ws.onopen = () => {
-      if (wsRef.current === ws) {
-        setConnected(true);
-        setError("");
+      if (wsRef.current !== ws) return;
+      setConnected(true);
+      setError("");
+
+      // Attempt 10-second mid-race reconnect automatically if tab refreshed
+      const saved = loadReconnectSession();
+      if (saved?.roomCode && saved?.reconnectToken) {
+        ws.send(
+          JSON.stringify({
+            type: "RECONNECT_ROOM",
+            payload: {
+              roomCode: saved.roomCode,
+              reconnectToken: saved.reconnectToken,
+            },
+          })
+        );
       }
     };
 
@@ -224,7 +310,12 @@ export default function App() {
       const { type, payload } = msg;
 
       switch (type) {
-        case "ROOM_JOINED":
+        case "ROOM_JOINED": {
+          const restoredState = payload.roomState || "WAITING";
+          const restoredIdx = payload.currentWordIndex || 0;
+          const restoredElapsed = payload.elapsedMs || 0;
+          const totalWords = payload.passage?.words?.length || 0;
+
           setError("");
           setRoomCode(payload.roomCode);
           setPlayerId(payload.playerId);
@@ -236,14 +327,26 @@ export default function App() {
           setPassage(payload.passage);
           setRacers(payload.racers || []);
           setSabotageFeed([]);
-          setCurrentWordIndex(0);
+          setCurrentWordIndex(restoredIdx);
           setTypedValue("");
-          setLocalFinished(false);
+          setLocalFinished(totalWords > 0 && restoredIdx >= totalWords);
           setCountdown(null);
-          setElapsedMs(0);
+          setElapsedMs(restoredElapsed);
+          raceStartClientMsRef.current = Date.now() - restoredElapsed;
           wordTyposRef.current = 0;
-          setPhase("WAITING");
+          setPhase(restoredState);
+
+          if (restoredState === "FINISHED") {
+            clearReconnectSession();
+          } else {
+            saveReconnectSession(payload.roomCode, payload.reconnectToken);
+            if (restoredState === "RACING" && restoredIdx > 0) {
+              setInfoBanner(`Reconnected to room ${payload.roomCode} at word #${restoredIdx + 1}!`);
+              setTimeout(() => setInfoBanner(""), 3200);
+            }
+          }
           break;
+        }
 
         case "ROSTER_UPDATED":
           setHostId(payload.hostId);
@@ -283,13 +386,18 @@ export default function App() {
         }
 
         case "RACE_FINISHED":
+          clearReconnectSession();
           setMatchmaking(null);
           setRacers(payload.results || []);
           setPhase("FINISHED");
           break;
 
         case "ERROR":
-          setError(payload.message || "Unexpected server error");
+          if (payload.code === "RECONNECT_EXPIRED") {
+            clearReconnectSession();
+          } else {
+            setError(payload.message || "Unexpected server error");
+          }
           break;
 
         default:
@@ -323,6 +431,46 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [phase, localFinished, isFrozen]);
 
+  const words = passage?.words || [];
+  const activeWord = words[currentWordIndex] || "";
+  const isCurrentInputWrong =
+    typedValue.length > 0 && !activeWord.startsWith(typedValue);
+
+  // Map each word index to every active racer currently on that word (you, other humans, bots, ghosts)
+  const wordMarkersMap = useMemo(() => {
+    const map = new Map();
+    if (phase !== "RACING" && phase !== "COUNTDOWN") {
+      return map;
+    }
+
+    racers.forEach((r) => {
+      const isMe = r.id === playerId;
+      if (isMe ? localFinished : r.finished) return;
+
+      const idx = isMe ? currentWordIndex : r.wordIndex;
+      if (idx == null || idx < 0 || idx >= words.length) return;
+
+      const av = getAvatar(r.avatarId);
+      const color = isMe && isCurrentInputWrong ? "#ef4444" : av.color;
+      const list = map.get(idx) || [];
+      list.push({
+        id: r.id,
+        name: r.displayName,
+        color,
+        isGhost: r.type === "GHOST",
+        isMe,
+      });
+      map.set(idx, list);
+    });
+
+    // Keep your underline on top when multiple racers share a word
+    map.forEach((list) => {
+      list.sort((a, b) => (a.isMe ? -1 : b.isMe ? 1 : 0));
+    });
+
+    return map;
+  }, [phase, racers, playerId, localFinished, currentWordIndex, words.length, isCurrentInputWrong]);
+
   function sendEvent(type, payload = {}) {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -330,6 +478,86 @@ export default function App() {
       return;
     }
     ws.send(JSON.stringify({ type, payload }));
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthBusy(true);
+
+    try {
+      const endpoint = authTab === "LOGIN" ? "/api/auth/login" : "/api/auth/register";
+      const body =
+        authTab === "LOGIN"
+          ? { identifier: authIdentifier.trim(), password: authPassword }
+          : {
+              username: authUsername.trim(),
+              email: authEmail.trim(),
+              password: authPassword,
+              avatarId,
+            };
+
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setAuthError(data.message || "Authentication failed.");
+        return;
+      }
+
+      localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+      setAuthToken(data.token);
+      setAuthUser({
+        userId: data.userId,
+        username: data.username,
+        email: data.email,
+        avatarId: data.avatarId,
+      });
+      setDisplayName(data.username);
+      if (data.avatarId) setAvatarId(data.avatarId);
+
+      setAuthModalOpen(false);
+      setAuthPassword("");
+      setAuthError("");
+    } catch {
+      setAuthError("Could not reach backend auth service.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setAuthToken("");
+    setAuthUser(null);
+    setDisplayName(`Racer_${Math.floor(100 + Math.random() * 900)}`);
+  }
+
+  async function handleSelectAvatar(nextAvatarId) {
+    setAvatarId(nextAvatarId);
+    if (!authToken || !authUser) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/avatar`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ avatarId: nextAvatarId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+        setAuthToken(data.token);
+        setAuthUser((prev) => (prev ? { ...prev, avatarId: data.avatarId } : prev));
+      }
+    } catch {
+      // Keep local selection if offline
+    }
   }
 
   function handleModeChange(nextMode) {
@@ -358,6 +586,7 @@ export default function App() {
       avatarId,
       mode,
       sabotageEnabled: lobbySabotage,
+      authToken: authToken || null,
     });
   }
 
@@ -390,6 +619,7 @@ export default function App() {
       spawnRecordGhost: false,
       customTitle: isCustom ? customTitle.trim() : null,
       customContent: isCustom ? customContent : null,
+      authToken: authToken || null,
     });
   }
 
@@ -404,6 +634,7 @@ export default function App() {
       spawnRecordGhost: true,
       customTitle: null,
       customContent: null,
+      authToken: authToken || null,
     });
   }
 
@@ -417,6 +648,7 @@ export default function App() {
       roomCode: joinCode.trim().toUpperCase(),
       displayName: displayName.trim(),
       avatarId,
+      authToken: authToken || null,
     });
   }
 
@@ -448,6 +680,7 @@ export default function App() {
   }
 
   function handleBackToLobby() {
+    clearReconnectSession();
     if (connected && roomCode) {
       sendEvent("LEAVE_ROOM", {});
     }
@@ -463,6 +696,7 @@ export default function App() {
     setCurrentWordIndex(0);
     setLocalFinished(false);
     setError("");
+    setInfoBanner("");
   }
 
   function emitWordCheckpoint(wordIdx) {
@@ -516,7 +750,6 @@ export default function App() {
     if (phase !== "RACING" || localFinished || isFrozen || !passage) return;
 
     let nextValue = e.target.value;
-    const words = passage.words;
     let idx = currentWordIndex;
     let advanced = false;
 
@@ -580,37 +813,197 @@ export default function App() {
     setTypedValue(nextValue);
   }
 
-  const words = passage?.words || [];
-  const activeWord = words[currentWordIndex] || "";
-  const isCurrentInputWrong =
-    typedValue.length > 0 && !activeWord.startsWith(typedValue);
+  function renderWordUnderlines(wordIdx) {
+    const markers = wordMarkersMap.get(wordIdx);
+    if (!markers || markers.length === 0) return null;
+
+    return (
+      <span className="word-underlines" aria-hidden="true">
+        {markers.map((m) => (
+          <span
+            key={m.id}
+            title={m.name}
+            className={`racer-underline ${m.isGhost ? "ghost" : ""}`}
+            style={
+              m.isGhost
+                ? { borderBottomColor: m.color }
+                : { backgroundColor: m.color }
+            }
+          />
+        ))}
+      </span>
+    );
+  }
+
   const isHost = playerId && playerId === hostId;
   const isCodeMode = passage?.mode === "CODE";
   const isCustomPassage = Boolean(passage && passage.id <= 0);
   const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
   const roomHasGhost = racers.some((r) => r.type === "GHOST");
+  const myAvatar = getAvatar(avatarId);
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">Clash of Typists</div>
-        <div className={`status-pill ${connected ? "online" : "offline"}`}>
-          {connected ? "● Server Online" : "● Disconnected"}
+
+        <div className="topbar-right">
+          {authUser ? (
+            <>
+              <span className="auth-chip verified">
+                <span>{myAvatar.icon}</span>
+                <span>{authUser.username}</span>
+              </span>
+              {phase === "LOBBY" && (
+                <button type="button" className="mini-btn" onClick={handleLogout}>
+                  Logout
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="auth-chip">Guest Mode</span>
+              {phase === "LOBBY" && (
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => {
+                    setAuthError("");
+                    setAuthModalOpen(true);
+                  }}
+                >
+                  Login / Sign Up
+                </button>
+              )}
+            </>
+          )}
+
+          <div className={`status-pill ${connected ? "online" : "offline"}`}>
+            {connected ? "● Server Online" : "● Disconnected"}
+          </div>
         </div>
       </header>
 
       {error && <div className="error-banner">{error}</div>}
+      {infoBanner && <div className="info-banner">{infoBanner}</div>}
+
+      {authModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setAuthModalOpen(false)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{authTab === "LOGIN" ? "Sign In" : "Create Account"}</h3>
+              <button
+                type="button"
+                className="mini-btn"
+                onClick={() => setAuthModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-tabs">
+              <button
+                type="button"
+                className={`stats-tab ${authTab === "LOGIN" ? "active" : ""}`}
+                onClick={() => {
+                  setAuthTab("LOGIN");
+                  setAuthError("");
+                }}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                className={`stats-tab ${authTab === "REGISTER" ? "active" : ""}`}
+                onClick={() => {
+                  setAuthTab("REGISTER");
+                  setAuthError("");
+                }}
+              >
+                Register
+              </button>
+            </div>
+
+            {authError && <div className="error-banner">{authError}</div>}
+
+            <form className="modal-form" onSubmit={handleAuthSubmit}>
+              {authTab === "LOGIN" ? (
+                <div className="field">
+                  <label>Username or Email</label>
+                  <input
+                    value={authIdentifier}
+                    onChange={(e) => setAuthIdentifier(e.target.value)}
+                    placeholder="Enter username or email"
+                    required
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="field">
+                    <label>Username</label>
+                    <input
+                      value={authUsername}
+                      onChange={(e) => setAuthUsername(e.target.value)}
+                      minLength={3}
+                      maxLength={24}
+                      placeholder="3–24 characters"
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Email</label>
+                    <input
+                      type="email"
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      required
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="field">
+                <label>Password</label>
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  minLength={6}
+                  placeholder="Minimum 6 characters"
+                  required
+                />
+              </div>
+
+              <button type="submit" disabled={authBusy}>
+                {authBusy
+                  ? "Please wait..."
+                  : authTab === "LOGIN"
+                  ? "Login"
+                  : "Create Account"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {phase === "LOBBY" && (
         <>
           <div className="card">
             <div className="field-row">
               <div className="field">
-                <label>Display Name</label>
+                <label>
+                  Display Name
+                  {authUser && <span className="badge">VERIFIED</span>}
+                </label>
                 <input
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   maxLength={24}
+                  disabled={Boolean(authUser)}
                   placeholder="Your racer name"
                 />
               </div>
@@ -655,7 +1048,7 @@ export default function App() {
                     key={av.id}
                     type="button"
                     className={`avatar-option ${avatarId === av.id ? "selected" : ""}`}
-                    onClick={() => setAvatarId(av.id)}
+                    onClick={() => handleSelectAvatar(av.id)}
                   >
                     <span
                       className="avatar-badge"
@@ -781,7 +1174,7 @@ export default function App() {
                   className={`stats-tab ${statsTab === "PROFILE" ? "active" : ""}`}
                   onClick={() => setStatsTab("PROFILE")}
                 >
-                  📊 My Stats ({displayName.trim() || "Guest"})
+                  📊 My Stats ({(authUser?.username || displayName).trim() || "Guest"})
                 </button>
               </div>
 
@@ -872,7 +1265,7 @@ export default function App() {
               )
             ) : !playerProfile || playerProfile.totalRaces === 0 ? (
               <div className="empty-stats">
-                No saved runs for <strong>{displayName.trim() || "this name"}</strong> yet. Keep the same Display Name across races to track your personal bests!
+                No saved runs for <strong>{(authUser?.username || displayName).trim() || "this name"}</strong> yet. Finish a ranked race to track your personal bests!
               </div>
             ) : (
               <>
@@ -1068,6 +1461,9 @@ export default function App() {
                             {!publicRoom && r.id === hostId && (
                               <span className="badge">HOST</span>
                             )}
+                            {r.flagged && (
+                              <span className="badge flagged">⚠️ FLAGGED</span>
+                            )}
                             {racerShield && (
                               <span className="badge shield">
                                 🛡️ {(r.shieldRemainingMs / 1000).toFixed(1)}s
@@ -1219,6 +1615,7 @@ export default function App() {
                                       {showEnter && (
                                         <span className="enter-hint">↵</span>
                                       )}
+                                      {renderWordUnderlines(tok.wordIndex)}
                                     </span>
                                   );
                                 })}
@@ -1240,6 +1637,7 @@ export default function App() {
                           return (
                             <span key={idx} className={cls}>
                               {word}
+                              {renderWordUnderlines(idx)}
                             </span>
                           );
                         })}
@@ -1292,6 +1690,11 @@ export default function App() {
                 <h2 style={{ marginBottom: "12px", color: "#4ade80" }}>
                   Race Complete
                 </h2>
+                {myRacer?.flagged && (
+                  <div className="error-banner">
+                    Anti-cheat flagged an impossible speed spike on this run — it was excluded from the Global Leaderboard and Record Ghosts.
+                  </div>
+                )}
                 <table className="results-table">
                   <thead>
                     <tr>
@@ -1311,7 +1714,10 @@ export default function App() {
                           <td>#{r.rank}</td>
                           <td>
                             <span style={{ marginRight: "6px" }}>{av.icon}</span>
-                            {r.displayName} {r.id === playerId ? "(You)" : ""}
+                            {r.displayName} {r.id === playerId ? "(You)" : ""}{" "}
+                            {r.flagged && (
+                              <span className="badge flagged">⚠️ FLAGGED</span>
+                            )}
                           </td>
                           <td>{r.type}</td>
                           <td>{r.wpm} WPM</td>

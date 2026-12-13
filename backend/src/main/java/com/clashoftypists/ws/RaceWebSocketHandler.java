@@ -1,8 +1,10 @@
 package com.clashoftypists.ws;
 
+import com.clashoftypists.auth.JwtService;
 import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.racer.GhostRacer;
+import com.clashoftypists.engine.racer.HumanRacer;
 import com.clashoftypists.engine.room.RaceRoom;
 import com.clashoftypists.engine.room.RoomManager;
 import com.clashoftypists.persistence.PassageService;
@@ -25,10 +27,13 @@ import java.util.UUID;
 @Component
 public class RaceWebSocketHandler extends TextWebSocketHandler {
 
+    private record ResolvedIdentity(Long userId, String displayName, String avatarId) {}
+
     private final RoomManager roomManager;
     private final SessionRegistry sessionRegistry;
     private final PassageService passageService;
     private final RacePersistenceService persistenceService;
+    private final JwtService jwtService;
     private final JsonMapper jsonMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
             .build();
@@ -37,12 +42,14 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             RoomManager roomManager,
             SessionRegistry sessionRegistry,
             PassageService passageService,
-            RacePersistenceService persistenceService
+            RacePersistenceService persistenceService,
+            JwtService jwtService
     ) {
         this.roomManager = roomManager;
         this.sessionRegistry = sessionRegistry;
         this.passageService = passageService;
         this.persistenceService = persistenceService;
+        this.jwtService = jwtService;
     }
 
     @Override
@@ -68,6 +75,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 case "CREATE_ROOM" -> handleCreateRoom(session, payloadNode);
                 case "JOIN_ROOM" -> handleJoinRoom(session, payloadNode);
                 case "QUICK_PLAY" -> handleQuickPlay(session, payloadNode);
+                case "RECONNECT_ROOM" -> handleReconnectRoom(session, payloadNode);
                 case "ADD_BOT" -> handleAddBot(session, payloadNode);
                 case "ADD_GHOST" -> handleAddGhost(session);
                 case "LEAVE_ROOM" -> detachFromPreviousRoom(session.getId());
@@ -84,7 +92,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
-                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null);
+                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null, null);
 
         Passage customPassage = null;
         if (req.customContent() != null && !req.customContent().isBlank()) {
@@ -99,8 +107,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         detachFromPreviousRoom(session.getId());
 
         String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
-        String displayName = sanitizeName(req.displayName(), playerId);
-        String avatarId = sanitizeAvatar(req.avatarId());
+        ResolvedIdentity id = resolveIdentity(req.authToken(), req.displayName(), req.avatarId(), playerId);
 
         RaceRoom room = roomManager.createRoom(
                 req.mode(),
@@ -110,7 +117,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 customPassage,
                 sessionRegistry::broadcastToRoom
         );
-        room.addHuman(playerId, displayName, avatarId);
+        room.addHuman(playerId, id.userId(), id.displayName(), id.avatarId());
 
         if (req.spawnRecordGhost() && customPassage == null) {
             persistenceService.loadRecordGhost(room.passage())
@@ -137,10 +144,9 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         detachFromPreviousRoom(session.getId());
 
         String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
-        String displayName = sanitizeName(req.displayName(), playerId);
-        String avatarId = sanitizeAvatar(req.avatarId());
+        ResolvedIdentity id = resolveIdentity(req.authToken(), req.displayName(), req.avatarId(), playerId);
 
-        String error = room.addHuman(playerId, displayName, avatarId);
+        String error = room.addHuman(playerId, id.userId(), id.displayName(), id.avatarId());
         if (error != null) {
             sendError(session, "JOIN_FAILED", error);
             return;
@@ -158,20 +164,20 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleQuickPlay(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.QuickPlay req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.QuickPlay.class)
-                : new ClientEvents.QuickPlay(null, null, "ENGLISH", false);
+                : new ClientEvents.QuickPlay(null, null, "ENGLISH", false, null);
 
         detachFromPreviousRoom(session.getId());
 
         String playerId = "p_" + UUID.randomUUID().toString().substring(0, 8);
-        String displayName = sanitizeName(req.displayName(), playerId);
-        String avatarId = sanitizeAvatar(req.avatarId());
+        ResolvedIdentity id = resolveIdentity(req.authToken(), req.displayName(), req.avatarId(), playerId);
 
         RoomManager.QuickPlayJoin join = roomManager.joinOrCreateQuickPlay(
                 req.mode(),
                 req.sabotageEnabled(),
                 playerId,
-                displayName,
-                avatarId,
+                id.userId(),
+                id.displayName(),
+                id.avatarId(),
                 sessionRegistry::broadcastToRoom
         );
 
@@ -190,13 +196,33 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    private void handleReconnectRoom(WebSocketSession session, JsonNode payloadNode) {
+        if (payloadNode == null || payloadNode.isNull()) {
+            return;
+        }
+        ClientEvents.ReconnectRoom req = jsonMapper.treeToValue(payloadNode, ClientEvents.ReconnectRoom.class);
+        RaceRoom room = roomManager.getRoom(req.roomCode());
+        if (room == null) {
+            sendError(session, "RECONNECT_EXPIRED", "Previous race ended or reconnect window expired.");
+            return;
+        }
+
+        HumanRacer human = room.reconnectHuman(req.reconnectToken());
+        if (human == null) {
+            sendError(session, "RECONNECT_EXPIRED", "Reconnect token expired.");
+            return;
+        }
+
+        sessionRegistry.bindToRoom(session.getId(), room.roomCode(), human.id());
+        sendRoomJoined(session, room, human.id());
+    }
+
     private void handleAddBot(WebSocketSession session, JsonNode payloadNode) {
         SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
         if (binding == null) {
             sendError(session, "NOT_IN_ROOM", "Join or create a room first");
             return;
         }
-
         RaceRoom room = roomManager.getRoom(binding.roomCode());
         if (room == null) {
             sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
@@ -221,13 +247,11 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             sendError(session, "NOT_IN_ROOM", "Join or create a room first");
             return;
         }
-
         RaceRoom room = roomManager.getRoom(binding.roomCode());
         if (room == null) {
             sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
             return;
         }
-
         if (room.passage().id() <= 0) {
             sendError(session, "NO_GHOST_CUSTOM", "Record ghosts are only available on official curated passages.");
             return;
@@ -235,11 +259,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
 
         Optional<GhostRacer> maybeGhost = persistenceService.loadRecordGhost(room.passage());
         if (maybeGhost.isEmpty()) {
-            sendError(
-                    session,
-                    "NO_GHOST_YET",
-                    "No ghost recorded for \"" + room.passage().title() + "\" yet — finish one race to set the record!"
-            );
+            sendError(session, "NO_GHOST_YET", "No ghost recorded for \"" + room.passage().title() + "\" yet — finish one race to set the record!");
             return;
         }
 
@@ -255,7 +275,6 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             sendError(session, "NOT_IN_ROOM", "Join or create a room first");
             return;
         }
-
         RaceRoom room = roomManager.getRoom(binding.roomCode());
         if (room == null) {
             sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
@@ -269,18 +288,11 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void handleWordCheckpoint(WebSocketSession session, JsonNode payloadNode) {
-        if (payloadNode == null || payloadNode.isNull()) {
-            return;
-        }
+        if (payloadNode == null || payloadNode.isNull()) return;
         SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
-        if (binding == null) {
-            return;
-        }
-
+        if (binding == null) return;
         RaceRoom room = roomManager.getRoom(binding.roomCode());
-        if (room == null) {
-            return;
-        }
+        if (room == null) return;
 
         ClientEvents.WordCheckpoint checkpoint = jsonMapper.treeToValue(payloadNode, ClientEvents.WordCheckpoint.class);
         room.onWordCheckpoint(binding.playerId(), checkpoint.wordIndex(), checkpoint.typos());
@@ -288,13 +300,9 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
 
     private void handleUsePowerUp(WebSocketSession session) {
         SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
-        if (binding == null) {
-            return;
-        }
+        if (binding == null) return;
         RaceRoom room = roomManager.getRoom(binding.roomCode());
-        if (room == null) {
-            return;
-        }
+        if (room == null) return;
 
         String error = room.usePowerUp(binding.playerId());
         if (error != null) {
@@ -315,28 +323,41 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void cleanupDisconnectedBinding(SessionRegistry.SessionBinding binding) {
-        if (binding == null) {
-            return;
-        }
+        if (binding == null) return;
         RaceRoom room = roomManager.getRoom(binding.roomCode());
         if (room != null && room.handleDisconnect(binding.playerId())) {
             roomManager.removeRoom(binding.roomCode());
         }
     }
 
+    private ResolvedIdentity resolveIdentity(String authToken, String rawName, String rawAvatar, String playerId) {
+        JwtService.JwtPrincipal principal = jwtService.verifyToken(authToken);
+        if (principal != null) {
+            String avatar = (rawAvatar != null && !rawAvatar.isBlank()) ? rawAvatar.trim() : principal.avatarId();
+            return new ResolvedIdentity(principal.userId(), principal.username(), avatar);
+        }
+        return new ResolvedIdentity(null, sanitizeName(rawName, playerId), sanitizeAvatar(rawAvatar));
+    }
+
     private void sendRoomJoined(WebSocketSession session, RaceRoom room, String playerId) {
+        HumanRacer human = room.getHuman(playerId);
+        long elapsed = room.currentElapsedMs();
         sessionRegistry.sendToSession(session, new WsEnvelope(
                 "ROOM_JOINED",
                 new ServerEvents.RoomJoined(
                         room.roomCode(),
                         playerId,
                         room.hostId(),
+                        human != null ? human.reconnectToken() : "",
+                        room.state().name(),
+                        human != null ? human.currentWordIndex() : 0,
+                        elapsed,
                         room.trackId(),
                         room.mode(),
                         room.sabotageEnabled(),
                         room.publicRoom(),
                         room.passage(),
-                        room.buildSnapshots(0L)
+                        room.buildSnapshots(elapsed)
                 )
         ));
     }

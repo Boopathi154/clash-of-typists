@@ -14,6 +14,6 @@ public interface Racer {
     boolean isFinished();
     Long finishTimeMs();
     RacerEffects effects();
-
+    default boolean isFlagged() { return false; }
     void onTick(long elapsedMs, int totalWords);
 }

@@ -63,7 +63,8 @@ public class RoomManager {
                 passage,
                 scheduler,
                 envelope -> broadcaster.accept(code, envelope),
-                persistenceService::saveCompletedHumans
+                persistenceService::saveCompletedHumans,
+                () -> removeRoom(code)
         );
         rooms.put(code, room);
         return room;
@@ -73,6 +74,7 @@ public class RoomManager {
             String mode,
             boolean sabotageEnabled,
             String playerId,
+            Long userId,
             String displayName,
             String avatarId,
             BiConsumer<String, WsEnvelope> broadcaster
@@ -81,7 +83,7 @@ public class RoomManager {
         synchronized (quickPlayLock) {
             for (RaceRoom candidate : rooms.values()) {
                 if (candidate.canAcceptQuickPlay(normalizedMode, sabotageEnabled)) {
-                    String err = candidate.addHuman(playerId, displayName, avatarId);
+                    String err = candidate.addHuman(playerId, userId, displayName, avatarId);
                     if (err == null) {
                         return new QuickPlayJoin(candidate, false);
                     }
@@ -89,7 +91,7 @@ public class RoomManager {
             }
 
             RaceRoom created = createRoom(normalizedMode, sabotageEnabled, true, null, null, broadcaster);
-            created.addHuman(playerId, displayName, avatarId);
+            created.addHuman(playerId, userId, displayName, avatarId);
             return new QuickPlayJoin(created, true);
         }
     }

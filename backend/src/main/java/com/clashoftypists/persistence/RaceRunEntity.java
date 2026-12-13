@@ -16,6 +16,7 @@ public class RaceRunEntity {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+    private Long userId;
 
     private String roomCode;
     private String displayName;
@@ -35,6 +36,8 @@ public class RaceRunEntity {
 
     public RaceRunEntity() {}
 
+    public Long getUserId() { return userId; }
+    public void setUserId(Long userId) { this.userId = userId; }
     public Long getId() { return id; }
     public String getRoomCode() { return roomCode; }
     public void setRoomCode(String roomCode) { this.roomCode = roomCode; }

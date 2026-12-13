@@ -21,6 +21,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 22px;
 }
 
@@ -29,6 +31,31 @@ body {
   font-weight: 800;
   letter-spacing: -0.02em;
   color: #38bdf8;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+}
+
+.auth-chip.verified {
+  border-color: #38bdf8;
+  background: #0c4a6e;
 }
 
 .status-pill {
@@ -62,6 +89,16 @@ body {
   background: #450a0a;
   border: 1px solid #dc2626;
   color: #fecaca;
+  padding: 10px 14px;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.info-banner {
+  background: #0c4a6e;
+  border: 1px solid #38bdf8;
+  color: #e0f2fe;
   padding: 10px 14px;
   border-radius: 10px;
   margin-bottom: 16px;
@@ -123,6 +160,9 @@ body {
   color: #94a3b8;
   font-weight: 600;
   text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 input,
@@ -142,6 +182,11 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: #38bdf8;
+}
+
+input:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
 }
 
 textarea {
@@ -406,6 +451,48 @@ button.mini-btn:hover:not(:disabled) {
   border-color: #38bdf8;
 }
 
+/* Auth Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.76);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 420px;
+  background: #1e293b;
+  border: 1px solid #475569;
+  border-radius: 16px;
+  padding: 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.modal-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 /* Lobby Leaderboard & Personal Stats */
 .stats-header {
   display: flex;
@@ -604,6 +691,12 @@ button.mini-btn:hover:not(:disabled) {
   color: #fcd34d;
   border-color: #d97706;
   background: #451a03;
+}
+
+.badge.flagged {
+  color: #fca5a5;
+  border-color: #dc2626;
+  background: #450a0a;
 }
 
 .badge.public {
@@ -864,8 +957,8 @@ button.mini-btn:hover:not(:disabled) {
   background: #0f172a;
   border: 1px solid #334155;
   border-radius: 12px;
-  padding: 18px 20px;
-  line-height: 2;
+  padding: 18px 20px 24px;
+  line-height: 2.35;
   font-size: 1.15rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   user-select: none;
@@ -876,10 +969,10 @@ button.mini-btn:hover:not(:disabled) {
   background: #020617;
   border: 1px solid #334155;
   border-radius: 12px;
-  padding: 16px 14px;
+  padding: 16px 14px 22px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 1rem;
-  line-height: 1.85;
+  line-height: 2.15;
   user-select: none;
   margin-bottom: 14px;
   overflow-x: auto;
@@ -889,7 +982,7 @@ button.mini-btn:hover:not(:disabled) {
   display: flex;
   align-items: baseline;
   white-space: pre;
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 6px;
 }
 
@@ -919,6 +1012,7 @@ button.mini-btn:hover:not(:disabled) {
 }
 
 .word {
+  position: relative;
   display: inline-block;
   margin-right: 8px;
   padding: 1px 4px;
@@ -931,17 +1025,41 @@ button.mini-btn:hover:not(:disabled) {
 
 .word.active {
   background: #1e293b;
-  border-bottom: 2px solid #38bdf8;
   color: #f8fafc;
 }
 
 .word.active.wrong {
   background: #7f1d1d;
-  border-bottom-color: #ef4444;
 }
 
 .word.upcoming {
   color: #94a3b8;
+}
+
+/* Whole-word colored live position underlines (stacked cleanly when racers share a word) */
+.word-underlines {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: calc(100% - 2px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.racer-underline {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.racer-underline.ghost {
+  height: 0;
+  background: transparent !important;
+  border-bottom: 2.5px dashed;
+  opacity: 0.8;
 }
 
 .typing-input {

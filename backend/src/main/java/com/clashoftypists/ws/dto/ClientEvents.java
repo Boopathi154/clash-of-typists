@@ -11,20 +11,28 @@ public final class ClientEvents {
             Integer passageId,
             boolean spawnRecordGhost,
             String customTitle,
-            String customContent
+            String customContent,
+            String authToken
     ) {}
 
     public record JoinRoom(
             String roomCode,
             String displayName,
-            String avatarId
+            String avatarId,
+            String authToken
     ) {}
 
     public record QuickPlay(
             String displayName,
             String avatarId,
             String mode,
-            boolean sabotageEnabled
+            boolean sabotageEnabled,
+            String authToken
+    ) {}
+
+    public record ReconnectRoom(
+            String roomCode,
+            String reconnectToken
     ) {}
 
     public record AddBot(String personality) {}

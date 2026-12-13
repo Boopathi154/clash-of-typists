@@ -51,11 +51,12 @@ public class RacePersistenceService {
             return; // Custom passages are ephemeral and excluded from global leaderboards
         }
         for (HumanRacer human : finishedHumans) {
-            if (!human.isFinished() || human.finishTimeMs() == null) {
+            if (!human.isFinished() || human.finishTimeMs() == null || human.isFlagged()) {
                 continue;
             }
             try {
                 RaceRunEntity entity = new RaceRunEntity();
+                entity.setUserId(human.userId());
                 entity.setRoomCode(room.roomCode());
                 entity.setDisplayName(human.displayName());
                 entity.setAvatarId(human.avatarId());
