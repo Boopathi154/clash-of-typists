@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import PostRaceTelemetry from "./components/PostRaceTelemetry";
 import RaceMinimap from "./components/RaceMinimap";
 import { PLAYER_AVATARS, getAvatar } from "./data/avatars";
 
 const API_BASE = "http://localhost:8080";
 const WS_URL = "ws://localhost:8080/ws/race";
 const MAX_CUSTOM_CHARS = 1200;
+const STREAK_TARGET = 12;
 const AUTH_TOKEN_KEY = "cot_auth_token";
 const RECONNECT_KEY = "cot_reconnect_session";
 
 const POWERUP_META = {
-  GLITCH: { icon: "👾", label: "GLITCH" },
-  FREEZE: { icon: "❄️", label: "FREEZE" },
-  SHIELD: { icon: "🛡️", label: "SHIELD" },
+  FOG: { icon: "🌫️", label: "FOG" },
+  MIRROR: { icon: "🪞", label: "MIRROR" },
+  DETOUR: { icon: "🚧", label: "DETOUR" },
 };
 
 function isIdentChar(ch) {
@@ -67,34 +69,40 @@ function buildCodeLines(passage) {
 }
 
 function formatSabotageMessage(ev) {
-  if (ev.powerUp === "SHIELD") {
-    return { kind: "shield", text: `🛡️ ${ev.attackerName} activated a Shield!` };
-  }
-  if (ev.blockedByShield) {
+  if (ev.status === "ARMED") {
     return {
-      kind: "shield",
-      text: `🛡️ ${ev.targetName}'s Shield blocked ${ev.attackerName}'s ${ev.powerUp}!`,
+      kind: "armed",
+      text: `💣 ${ev.attackerName} armed ${ev.powerUp} 2 words ahead of ${ev.targetName} (1.5s fuse)!`,
     };
   }
-  if (ev.powerUp === "FREEZE") {
+  if (ev.status === "DODGED") {
     return {
-      kind: "freeze",
-      text: `❄️ ${ev.attackerName} FROZE ${ev.targetName} for ${(ev.durationMs / 1000).toFixed(1)}s!`,
+      kind: "dodged",
+      text: `⚡ CLUTCH DODGE! ${ev.targetName} outran ${ev.attackerName}'s ${ev.powerUp}!`,
+    };
+  }
+  if (ev.powerUp === "DETOUR") {
+    return {
+      kind: "detour",
+      text: `🚧 ${ev.targetName} hit ${ev.attackerName}'s DETOUR${ev.detourWord ? ` — type "${ev.detourWord}"!` : "!"}`,
+    };
+  }
+  if (ev.powerUp === "MIRROR") {
+    return {
+      kind: "mirror",
+      text: `🪞 ${ev.targetName} hit ${ev.attackerName}'s MIRROR for ${(ev.durationMs / 1000).toFixed(1)}s!`,
     };
   }
   return {
-    kind: "glitch",
-    text: `👾 ${ev.attackerName} GLITCHED ${ev.targetName} for ${(ev.durationMs / 1000).toFixed(1)}s!`,
+    kind: "fog",
+    text: `🌫️ ${ev.targetName} hit ${ev.attackerName}'s FOG for ${(ev.durationMs / 1000).toFixed(1)}s!`,
   };
 }
 
 function saveReconnectSession(roomCode, reconnectToken) {
   if (!roomCode || !reconnectToken) return;
   try {
-    sessionStorage.setItem(
-      RECONNECT_KEY,
-      JSON.stringify({ roomCode, reconnectToken })
-    );
+    sessionStorage.setItem(RECONNECT_KEY, JSON.stringify({ roomCode, reconnectToken }));
   } catch {
     // ignore storage errors
   }
@@ -120,18 +128,21 @@ function clearReconnectSession() {
 export default function App() {
   const wsRef = useRef(null);
   const inputRef = useRef(null);
+  const playerIdRef = useRef("");
   const raceStartClientMsRef = useRef(0);
   const wordTyposRef = useRef(0);
+  const secondBucketsRef = useRef([]);
+  const wordMaxCorrectLenRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [infoBanner, setInfoBanner] = useState("");
 
-  // Auth state (Guest by default; optional verified JWT account)
+  // Auth state
   const [authToken, setAuthToken] = useState(() => localStorage.getItem(AUTH_TOKEN_KEY) || "");
   const [authUser, setAuthUser] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authTab, setAuthTab] = useState("LOGIN"); // LOGIN | REGISTER
+  const [authTab, setAuthTab] = useState("LOGIN");
   const [authUsername, setAuthUsername] = useState("");
   const [authEmail, setAuthEmail] = useState("");
   const [authIdentifier, setAuthIdentifier] = useState("");
@@ -176,6 +187,9 @@ export default function App() {
   const [countdown, setCountdown] = useState(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [sabotageFeed, setSabotageFeed] = useState([]);
+  const [telemetry, setTelemetry] = useState(null);
+  const [lobbyChokePoint, setLobbyChokePoint] = useState(null);
+  const [raceStillRunning, setRaceStillRunning] = useState(false);
 
   // Typing state
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
@@ -255,7 +269,7 @@ export default function App() {
         setPlayerProfile(null);
       }
     } catch {
-      // Silently ignore while backend is restarting
+      // ignore while backend restarts
     } finally {
       setStatsLoading(false);
     }
@@ -278,7 +292,6 @@ export default function App() {
       setConnected(true);
       setError("");
 
-      // Attempt 10-second mid-race reconnect automatically if tab refreshed
       const saved = loadReconnectSession();
       if (saved?.roomCode && saved?.reconnectToken) {
         ws.send(
@@ -316,6 +329,7 @@ export default function App() {
           const restoredElapsed = payload.elapsedMs || 0;
           const totalWords = payload.passage?.words?.length || 0;
 
+          playerIdRef.current = payload.playerId;
           setError("");
           setRoomCode(payload.roomCode);
           setPlayerId(payload.playerId);
@@ -327,6 +341,9 @@ export default function App() {
           setPassage(payload.passage);
           setRacers(payload.racers || []);
           setSabotageFeed([]);
+          setTelemetry(null);
+          setLobbyChokePoint(null);
+          setRaceStillRunning(restoredState === "RACING");
           setCurrentWordIndex(restoredIdx);
           setTypedValue("");
           setLocalFinished(totalWords > 0 && restoredIdx >= totalWords);
@@ -334,6 +351,10 @@ export default function App() {
           setElapsedMs(restoredElapsed);
           raceStartClientMsRef.current = Date.now() - restoredElapsed;
           wordTyposRef.current = 0;
+          wordTyposRef.current = 0;
+          secondBucketsRef.current = [];
+          wordMaxCorrectLenRef.current = 0;
+          setPhase(restoredState);
           setPhase(restoredState);
 
           if (restoredState === "FINISHED") {
@@ -365,8 +386,12 @@ export default function App() {
 
         case "RACE_STARTED":
           raceStartClientMsRef.current = Date.now();
+          wordTyposRef.current = 0;
+          secondBucketsRef.current = [];
+          wordMaxCorrectLenRef.current = 0;
           setMatchmaking(null);
           setCountdown(null);
+          setRaceStillRunning(true);
           setPhase("RACING");
           break;
 
@@ -385,10 +410,27 @@ export default function App() {
           break;
         }
 
+        case "PLAYER_FINISHED": {
+          const updatedRacers = payload.racers || [];
+          setRacers(updatedRacers);
+          if (payload.playerId === playerIdRef.current) {
+            clearReconnectSession();
+            setTelemetry(payload.telemetry || null);
+            setLocalFinished(true);
+            setRaceStillRunning(updatedRacers.some((r) => !r.finished));
+            setPhase("FINISHED");
+          }
+          break;
+        }
+
         case "RACE_FINISHED":
           clearReconnectSession();
           setMatchmaking(null);
           setRacers(payload.results || []);
+          if (payload.lobbyChokePoint) {
+            setLobbyChokePoint(payload.lobbyChokePoint);
+          }
+          setRaceStillRunning(false);
           setPhase("FINISHED");
           break;
 
@@ -411,32 +453,43 @@ export default function App() {
   }, []);
 
   const myRacer = racers.find((r) => r.id === playerId) || null;
-  const isFrozen =
+  const activeDebuff =
+    phase === "RACING" && (myRacer?.debuffRemainingMs || 0) > 0
+      ? myRacer?.activeDebuff
+      : null;
+  const isFogged = activeDebuff === "FOG";
+  const isMirrored = activeDebuff === "MIRROR";
+  const isDetoured = activeDebuff === "DETOUR" && Boolean(myRacer?.detourWord);
+  const activeDetourWord = isDetoured ? myRacer.detourWord : "";
+  const hasArmedTrap =
     phase === "RACING" &&
-    myRacer?.activeDebuff === "FREEZE" &&
-    (myRacer?.debuffRemainingMs || 0) > 0;
-  const isGlitched =
-    phase === "RACING" &&
-    myRacer?.activeDebuff === "GLITCH" &&
-    (myRacer?.debuffRemainingMs || 0) > 0;
-  const hasShield = phase === "RACING" && (myRacer?.shieldRemainingMs || 0) > 0;
+    myRacer?.armedTrapWordIndex != null &&
+    (myRacer?.armedTrapFuseMs || 0) > 0;
   const heldPowerUp = myRacer?.heldPowerUp || null;
   const cleanStreak = myRacer?.cleanStreak || 0;
 
+  // Clear partial passage typing when a Detour gate activates so player types the gate word cleanly
   useEffect(() => {
-    if (phase !== "RACING" || localFinished || isFrozen) return;
+    if (isDetoured) {
+      setTypedValue("");
+    }
+  }, [isDetoured, activeDetourWord]);
+
+  // Guaranteed cursor auto-focus when racing starts or Detour state toggles
+  useEffect(() => {
+    if (phase !== "RACING" || localFinished) return;
     const rafId = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => cancelAnimationFrame(rafId);
-  }, [phase, localFinished, isFrozen]);
+  }, [phase, localFinished, isDetoured]);
 
   const words = passage?.words || [];
   const activeWord = words[currentWordIndex] || "";
+  const expectedTarget = isDetoured ? activeDetourWord : activeWord;
   const isCurrentInputWrong =
-    typedValue.length > 0 && !activeWord.startsWith(typedValue);
+    typedValue.length > 0 && !expectedTarget.startsWith(typedValue);
 
-  // Map each word index to every active racer currently on that word (you, other humans, bots, ghosts)
   const wordMarkersMap = useMemo(() => {
     const map = new Map();
     if (phase !== "RACING" && phase !== "COUNTDOWN") {
@@ -463,7 +516,6 @@ export default function App() {
       map.set(idx, list);
     });
 
-    // Keep your underline on top when multiple racers share a word
     map.forEach((list) => {
       list.sort((a, b) => (a.isMe ? -1 : b.isMe ? 1 : 0));
     });
@@ -556,7 +608,7 @@ export default function App() {
         setAuthUser((prev) => (prev ? { ...prev, avatarId: data.avatarId } : prev));
       }
     } catch {
-      // Keep local selection if offline
+      // ignore if offline
     }
   }
 
@@ -617,13 +669,14 @@ export default function App() {
       sabotageEnabled: lobbySabotage,
       passageId: chosenPassageId,
       spawnRecordGhost: false,
+      ghostType: null,
       customTitle: isCustom ? customTitle.trim() : null,
       customContent: isCustom ? customContent : null,
       authToken: authToken || null,
     });
   }
 
-  function handleGhostChallenge(targetPassageId, targetMode, sabotageOn) {
+  function handleGhostChallenge(targetPassageId, targetMode, sabotageOn, ghostType = "RECORD") {
     setError("");
     sendEvent("CREATE_ROOM", {
       displayName: displayName.trim(),
@@ -632,6 +685,7 @@ export default function App() {
       sabotageEnabled: Boolean(sabotageOn),
       passageId: targetPassageId,
       spawnRecordGhost: true,
+      ghostType,
       customTitle: null,
       customContent: null,
       authToken: authToken || null,
@@ -656,9 +710,9 @@ export default function App() {
     sendEvent("ADD_BOT", { personality });
   }
 
-  function handleAddGhost() {
+  function handleAddGhost(ghostType) {
     setError("");
-    sendEvent("ADD_GHOST", {});
+    sendEvent("ADD_GHOST", { ghostType });
   }
 
   function handleStartRace() {
@@ -692,6 +746,12 @@ export default function App() {
     setPassage(null);
     setRacers([]);
     setSabotageFeed([]);
+    setTelemetry(null);
+    setLobbyChokePoint(null);
+    setRaceStillRunning(false);
+    wordTyposRef.current = 0;
+    secondBucketsRef.current = [];
+    wordMaxCorrectLenRef.current = 0;
     setTypedValue("");
     setCurrentWordIndex(0);
     setLocalFinished(false);
@@ -719,8 +779,12 @@ export default function App() {
       return;
     }
 
-    if (isFrozen) {
-      e.preventDefault();
+    if (isDetoured) {
+      if (e.key === "Enter" && typedValue.trim() === activeDetourWord) {
+        e.preventDefault();
+        sendEvent("CLEAR_DETOUR", { word: activeDetourWord });
+        setTypedValue("");
+      }
       return;
     }
 
@@ -747,9 +811,21 @@ export default function App() {
   }
 
   function handleTypingChange(e) {
-    if (phase !== "RACING" || localFinished || isFrozen || !passage) return;
+    if (phase !== "RACING" || localFinished || !passage) return;
 
     let nextValue = e.target.value;
+
+    // Detour gate intercepts typing until the bypass word is entered
+    if (isDetoured) {
+      if (nextValue === activeDetourWord || nextValue === `${activeDetourWord} `) {
+        sendEvent("CLEAR_DETOUR", { word: activeDetourWord });
+        setTypedValue("");
+        return;
+      }
+      setTypedValue(nextValue);
+      return;
+    }
+
     let idx = currentWordIndex;
     let advanced = false;
 
@@ -839,8 +915,12 @@ export default function App() {
   const isCodeMode = passage?.mode === "CODE";
   const isCustomPassage = Boolean(passage && passage.id <= 0);
   const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
-  const roomHasGhost = racers.some((r) => r.type === "GHOST");
+  const hasRecordGhost = racers.some((r) => r.id.startsWith("ghost_rec_"));
+  const hasPbGhost = racers.some((r) => r.id.startsWith("ghost_pb_"));
   const myAvatar = getAvatar(avatarId);
+  const streakPercent = heldPowerUp
+    ? 100
+    : Math.min(100, Math.round((cleanStreak / STREAK_TARGET) * 100));
 
   return (
     <div className="app">
@@ -888,10 +968,7 @@ export default function App() {
       {infoBanner && <div className="info-banner">{infoBanner}</div>}
 
       {authModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setAuthModalOpen(false)}
-        >
+        <div className="modal-backdrop" onClick={() => setAuthModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{authTab === "LOGIN" ? "Sign In" : "Create Account"}</h3>
@@ -1031,10 +1108,10 @@ export default function App() {
             >
               <div>
                 <div className="chaos-toggle-title">
-                  ⚡ Chaos Mode (Sabotage Power-Ups)
+                  ⚡ Arcade Sabotage (Fog · Mirror · Detour)
                 </div>
                 <div className="chaos-toggle-sub">
-                  4 clean words in a row charges GLITCH, FREEZE, or SHIELD. Fire with Tab.
+                  12 clean words arms a trap 2 words ahead of the leader (1.5s fuse — outrun it for a Clutch Dodge!). Fire with Tab.
                 </div>
               </div>
               <span className="chaos-switch">{lobbySabotage ? "ON" : "OFF"}</span>
@@ -1067,7 +1144,7 @@ export default function App() {
                 <h3>Quick Play Matchmaking</h3>
                 <p>
                   Scans 5 seconds for live racers in {mode} mode
-                  {lobbySabotage ? " (Chaos ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
+                  {lobbySabotage ? " (Sabotage ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
                 </p>
               </div>
               <button className="accent" onClick={handleQuickPlay} disabled={!connected}>
@@ -1250,7 +1327,8 @@ export default function App() {
                                 handleGhostChallenge(
                                   entry.passageId,
                                   entry.mode,
-                                  false
+                                  false,
+                                  "RECORD"
                                 )
                               }
                             >
@@ -1315,10 +1393,10 @@ export default function App() {
                             className="mini-btn"
                             disabled={!connected}
                             onClick={() =>
-                              handleGhostChallenge(run.passageId, run.mode, false)
+                              handleGhostChallenge(run.passageId, run.mode, false, "PB")
                             }
                           >
-                            👻 Ghost
+                            ⚡ PB Ghost
                           </button>
                         </td>
                       </tr>
@@ -1362,7 +1440,7 @@ export default function App() {
                   <span className="badge">{passage?.mode}</span>
                   {isCustomPassage && <span className="badge custom">CUSTOM</span>}
                   {publicRoom && <span className="badge public">QUICK PLAY</span>}
-                  {roomSabotage && <span className="badge chaos">CHAOS MODE</span>}
+                  {roomSabotage && <span className="badge chaos">SABOTAGE</span>}
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -1414,13 +1492,22 @@ export default function App() {
                     + 🎯 ClutchBot
                   </button>
                   {!isCustomPassage && (
-                    <button
-                      className="ghost-btn"
-                      onClick={handleAddGhost}
-                      disabled={racers.length >= 6 || roomHasGhost}
-                    >
-                      {roomHasGhost ? "👻 Ghost Ready" : "+ 👻 Record Ghost"}
-                    </button>
+                    <>
+                      <button
+                        className="ghost-btn"
+                        onClick={() => handleAddGhost("RECORD")}
+                        disabled={racers.length >= 6 || hasRecordGhost}
+                      >
+                        {hasRecordGhost ? "👻 Record Ready" : "+ 👻 Record Ghost"}
+                      </button>
+                      <button
+                        className="ghost-pb-btn"
+                        onClick={() => handleAddGhost("PB")}
+                        disabled={racers.length >= 6 || hasPbGhost}
+                      >
+                        {hasPbGhost ? "⚡ PB Ready" : "+ ⚡ My PB Ghost"}
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -1434,9 +1521,9 @@ export default function App() {
                     const isMe = r.id === playerId;
                     const isBot = r.type === "BOT";
                     const isGhost = r.type === "GHOST";
-                    const racerShield = (r.shieldRemainingMs || 0) > 0;
                     const racerDebuff =
                       (r.debuffRemainingMs || 0) > 0 ? r.activeDebuff : null;
+                    const racerTrapArmed = (r.armedTrapFuseMs || 0) > 0;
 
                     return (
                       <div
@@ -1464,19 +1551,29 @@ export default function App() {
                             {r.flagged && (
                               <span className="badge flagged">⚠️ FLAGGED</span>
                             )}
-                            {racerShield && (
-                              <span className="badge shield">
-                                🛡️ {(r.shieldRemainingMs / 1000).toFixed(1)}s
+                            {r.clutchDodges > 0 && (
+                              <span className="badge dodge-badge">
+                                ⚡ {r.clutchDodges}
                               </span>
                             )}
-                            {racerDebuff === "FREEZE" && (
-                              <span className="badge freeze">
-                                ❄️ {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                            {racerTrapArmed && (
+                              <span className="badge trap-armed">
+                                💣 {(r.armedTrapFuseMs / 1000).toFixed(1)}s
                               </span>
                             )}
-                            {racerDebuff === "GLITCH" && (
-                              <span className="badge glitch">
-                                👾 {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                            {racerDebuff === "FOG" && (
+                              <span className="badge fog">
+                                🌫️ {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                            {racerDebuff === "MIRROR" && (
+                              <span className="badge mirror">
+                                🪞 {(r.debuffRemainingMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
+                            {racerDebuff === "DETOUR" && (
+                              <span className="badge detour">
+                                🚧 {(r.debuffRemainingMs / 1000).toFixed(1)}s
                               </span>
                             )}
                             {r.finished && <span className="badge">FINISHED</span>}
@@ -1506,32 +1603,31 @@ export default function App() {
             {(phase === "WAITING" || phase === "COUNTDOWN" || phase === "RACING") &&
               passage && (
                 <div
-                  className={`card typing-card ${hasShield ? "shield-active" : ""} ${
-                    isFrozen ? "freeze-active" : ""
-                  } ${isGlitched ? "glitch-active" : ""}`}
+                  className={`card typing-card ${isFogged ? "fog-active" : ""} ${
+                    isMirrored ? "mirror-active" : ""
+                  } ${isDetoured ? "detour-active" : ""}`}
                 >
                   {phase === "RACING" && roomSabotage && (
                     <div className="sabotage-hud">
                       <div className="streak-group">
                         <span className="streak-label">Streak</span>
-                        <div className="streak-pips">
-                          {[0, 1, 2, 3].map((pip) => (
-                            <span
-                              key={pip}
-                              className={`streak-pip ${
-                                heldPowerUp || pip < cleanStreak ? "filled" : ""
-                              }`}
-                            />
-                          ))}
+                        <div className="streak-bar-wrap">
+                          <div
+                            className="streak-bar-fill"
+                            style={{ width: `${streakPercent}%` }}
+                          />
                         </div>
-                        {hasShield && (
-                          <span className="badge shield">
-                            🛡️ {(myRacer.shieldRemainingMs / 1000).toFixed(1)}s
+                        <span className="streak-count">
+                          {heldPowerUp ? "READY" : `${cleanStreak}/${STREAK_TARGET}`}
+                        </span>
+                        {isFogged && (
+                          <span className="badge fog">
+                            🌫️ FOG {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
                           </span>
                         )}
-                        {isGlitched && (
-                          <span className="badge glitch">
-                            👾 GLITCH {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
+                        {isMirrored && (
+                          <span className="badge mirror">
+                            🪞 MIRROR {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s
                           </span>
                         )}
                       </div>
@@ -1543,9 +1639,27 @@ export default function App() {
                         disabled={!heldPowerUp || localFinished}
                       >
                         {powerUpInfo
-                          ? `${powerUpInfo.icon} Fire ${powerUpInfo.label} [Tab]`
-                          : "4 Clean Words → Power-Up"}
+                          ? `${powerUpInfo.icon} Plant ${powerUpInfo.label} [Tab]`
+                          : "12 Clean Words → Trap"}
                       </button>
+                    </div>
+                  )}
+
+                  {hasArmedTrap && (
+                    <div className="trap-fuse-banner">
+                      <span>
+                        💣 {myRacer.armedTrapType} TRAP ARMED 2 WORDS AHEAD — PASS IT BEFORE DETONATION FOR A SPEED DODGE!
+                      </span>
+                      <span>{(myRacer.armedTrapFuseMs / 1000).toFixed(1)}s</span>
+                    </div>
+                  )}
+
+                  {isDetoured && (
+                    <div className="detour-banner">
+                      <div>
+                        <strong>🚧 DETOUR GATE ACTIVE!</strong> Type the override word to unlock the track:
+                      </div>
+                      <span className="detour-word-pill">{activeDetourWord}</span>
                     </div>
                   )}
 
@@ -1570,18 +1684,11 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`passage-stage ${isGlitched ? "glitched" : ""}`}
+                    className={`passage-stage ${isFogged ? "fogged" : ""} ${
+                      isMirrored ? "mirrored" : ""
+                    }`}
                     onClick={() => inputRef.current?.focus()}
                   >
-                    {isFrozen && (
-                      <div className="freeze-overlay">
-                        <div className="freeze-overlay-title">❄️ KEYBOARD FROZEN</div>
-                        <div className="freeze-overlay-sub">
-                          Thawing in {(myRacer.debuffRemainingMs / 1000).toFixed(1)}s...
-                        </div>
-                      </div>
-                    )}
-
                     {isCodeMode ? (
                       <div className="code-editor-box">
                         {codeLines.map((line) => {
@@ -1602,9 +1709,15 @@ export default function App() {
                                   let cls = "word upcoming";
                                   if (tok.wordIndex < currentWordIndex) cls = "word done";
                                   else if (tok.wordIndex === currentWordIndex) {
-                                    cls = isCurrentInputWrong
+                                    cls = !isDetoured && isCurrentInputWrong
                                       ? "word active wrong"
                                       : "word active";
+                                  }
+                                  if (
+                                    hasArmedTrap &&
+                                    tok.wordIndex === myRacer.armedTrapWordIndex
+                                  ) {
+                                    cls += " trapped-word";
                                   }
                                   const showEnter =
                                     tok.wordIndex === currentWordIndex &&
@@ -1630,9 +1743,12 @@ export default function App() {
                           let cls = "word upcoming";
                           if (idx < currentWordIndex) cls = "word done";
                           else if (idx === currentWordIndex) {
-                            cls = isCurrentInputWrong
+                            cls = !isDetoured && isCurrentInputWrong
                               ? "word active wrong"
                               : "word active";
+                          }
+                          if (hasArmedTrap && idx === myRacer.armedTrapWordIndex) {
+                            cls += " trapped-word";
                           }
                           return (
                             <span key={idx} className={cls}>
@@ -1648,14 +1764,13 @@ export default function App() {
                   <input
                     ref={inputRef}
                     className={`typing-input ${isCurrentInputWrong ? "wrong" : ""} ${
-                      isFrozen ? "frozen" : ""
+                      isDetoured ? "detour" : ""
                     }`}
                     value={typedValue}
                     onChange={handleTypingChange}
                     onKeyDown={handleTypingKeyDown}
                     onPaste={(e) => e.preventDefault()}
                     disabled={phase !== "RACING" || localFinished}
-                    readOnly={isFrozen}
                     placeholder={
                       phase === "WAITING"
                         ? publicRoom
@@ -1664,9 +1779,9 @@ export default function App() {
                         : phase === "COUNTDOWN"
                         ? "Get ready — cursor will auto-focus on GO!"
                         : localFinished
-                        ? "Finished! Waiting for other racers..."
-                        : isFrozen
-                        ? "Frozen! Wait for ice to thaw..."
+                        ? "Finished!"
+                        : isDetoured
+                        ? `DETOUR! Type "${activeDetourWord}" to unlock...`
                         : isCodeMode
                         ? "Type token (spaces optional around operators & brackets; Enter at ↵)..."
                         : "Type the highlighted word and press Space..."
@@ -1686,66 +1801,109 @@ export default function App() {
               )}
 
             {phase === "FINISHED" && (
-              <div className="card">
-                <h2 style={{ marginBottom: "12px", color: "#4ade80" }}>
-                  Race Complete
-                </h2>
-                {myRacer?.flagged && (
-                  <div className="error-banner">
-                    Anti-cheat flagged an impossible speed spike on this run — it was excluded from the Global Leaderboard and Record Ghosts.
+              <>
+                <div className="card">
+                  <div className="results-header">
+                    <h2 style={{ color: "#4ade80" }}>Race Complete</h2>
+                    {raceStillRunning && (
+                      <span className="badge live-dot">
+                        ● Live — Racers Still Finishing
+                      </span>
+                    )}
                   </div>
-                )}
-                <table className="results-table">
-                  <thead>
-                    <tr>
-                      <th>Rank</th>
-                      <th>Racer</th>
-                      <th>Type</th>
-                      <th>WPM</th>
-                      <th>Accuracy</th>
-                      <th>Time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {racers.map((r) => {
-                      const av = getAvatar(r.avatarId);
-                      return (
-                        <tr key={r.id}>
-                          <td>#{r.rank}</td>
-                          <td>
-                            <span style={{ marginRight: "6px" }}>{av.icon}</span>
-                            {r.displayName} {r.id === playerId ? "(You)" : ""}{" "}
-                            {r.flagged && (
-                              <span className="badge flagged">⚠️ FLAGGED</span>
-                            )}
-                          </td>
-                          <td>{r.type}</td>
-                          <td>{r.wpm} WPM</td>
-                          <td>{r.accuracy}%</td>
-                          <td>
-                            {r.finishTimeMs
-                              ? `${(r.finishTimeMs / 1000).toFixed(2)}s`
-                              : "DNF"}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                  {passage && !isCustomPassage && (
-                    <button
-                      className="ghost-btn"
-                      onClick={() =>
-                        handleGhostChallenge(passage.id, passage.mode, false)
-                      }
-                    >
-                      👻 Rematch Record Ghost
-                    </button>
+
+                  {myRacer?.flagged && (
+                    <div className="error-banner">
+                      Anti-cheat flagged an impossible speed spike on this run — it was excluded from the Global Leaderboard and Record Ghosts.
+                    </div>
                   )}
-                  <button onClick={handleBackToLobby}>Back to Lobby</button>
+
+                  <table className="results-table">
+                    <thead>
+                      <tr>
+                        <th>Rank</th>
+                        <th>Racer</th>
+                        <th>Type</th>
+                        <th>WPM</th>
+                        <th>Accuracy</th>
+                        <th>Status / Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {racers.map((r) => {
+                        const av = getAvatar(r.avatarId);
+                        const pct = Math.round((r.progress || 0) * 100);
+                        return (
+                          <tr key={r.id}>
+                            <td>#{r.rank}</td>
+                            <td>
+                              <span style={{ marginRight: "6px" }}>{av.icon}</span>
+                              {r.displayName} {r.id === playerId ? "(You)" : ""}{" "}
+                              {r.clutchDodges > 0 && (
+                                <span className="badge dodge-badge">
+                                  ⚡ {r.clutchDodges} {r.clutchDodges === 1 ? "Dodge" : "Dodges"}
+                                </span>
+                              )}{" "}
+                              {r.flagged && (
+                                <span className="badge flagged">⚠️ FLAGGED</span>
+                              )}
+                            </td>
+                            <td>{r.type}</td>
+                            <td>{r.wpm} WPM</td>
+                            <td>{r.accuracy}%</td>
+                            <td>
+                              {r.finishTimeMs ? (
+                                `${(r.finishTimeMs / 1000).toFixed(2)}s`
+                              ) : raceStillRunning ? (
+                                <span className="live-progress-cell">
+                                  <span className="mini-progress-bar">
+                                    <span
+                                      className="mini-progress-fill"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </span>
+                                  <span>{pct}%</span>
+                                </span>
+                              ) : (
+                                `${pct}% (Unfinished)`
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+
+                  <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                    {passage && !isCustomPassage && (
+                      <>
+                        <button
+                          className="ghost-btn"
+                          onClick={() =>
+                            handleGhostChallenge(passage.id, passage.mode, false, "RECORD")
+                          }
+                        >
+                          👻 Rematch Record Ghost
+                        </button>
+                        <button
+                          className="ghost-pb-btn"
+                          onClick={() =>
+                            handleGhostChallenge(passage.id, passage.mode, false, "PB")
+                          }
+                        >
+                          ⚡ Race My PB Ghost
+                        </button>
+                      </>
+                    )}
+                    <button onClick={handleBackToLobby}>Back to Lobby</button>
+                  </div>
                 </div>
-              </div>
+
+                <PostRaceTelemetry
+                  telemetry={telemetry}
+                  lobbyChokePoint={lobbyChokePoint}
+                />
+              </>
             )}
           </main>
 

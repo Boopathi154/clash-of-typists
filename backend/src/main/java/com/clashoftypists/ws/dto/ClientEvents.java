@@ -1,5 +1,7 @@
 package com.clashoftypists.ws.dto;
 
+import java.util.List;
+
 public final class ClientEvents {
     private ClientEvents() {}
 
@@ -10,6 +12,7 @@ public final class ClientEvents {
             boolean sabotageEnabled,
             Integer passageId,
             boolean spawnRecordGhost,
+            String ghostType,
             String customTitle,
             String customContent,
             String authToken
@@ -37,11 +40,16 @@ public final class ClientEvents {
 
     public record AddBot(String personality) {}
 
+    public record AddGhost(String ghostType) {}
+
+    public record ClearDetour(String word) {}
+
     public record StartRace(String roomCode) {}
 
     public record WordCheckpoint(
             int wordIndex,
             long elapsedMs,
-            int typos
+            int typos,
+            List<Integer> secondBuckets
     ) {}
 }

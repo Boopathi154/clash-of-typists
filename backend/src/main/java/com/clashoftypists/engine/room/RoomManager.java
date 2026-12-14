@@ -63,7 +63,7 @@ public class RoomManager {
                 passage,
                 scheduler,
                 envelope -> broadcaster.accept(code, envelope),
-                persistenceService::saveCompletedHumans,
+                persistenceService::saveSingleHuman,
                 () -> removeRoom(code)
         );
         rooms.put(code, room);

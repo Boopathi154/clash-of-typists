@@ -1,10 +1,14 @@
 package com.clashoftypists.engine.racer;
 
+import com.clashoftypists.ws.dto.ServerEvents;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 public class HumanRacer implements Racer {
+
+    public record WordTelemetry(int wordIndex, long durationMs, int typos) {}
 
     private static final long MIN_PLAUSIBLE_WORD_MS = 65L;
     private static final int MAX_PLAUSIBLE_WPM = 260;
@@ -16,6 +20,7 @@ public class HumanRacer implements Racer {
     private final String reconnectToken = UUID.randomUUID().toString();
     private final RacerEffects effects = new RacerEffects();
     private final List<GhostStep> ghostSteps = new ArrayList<>();
+    private final List<WordTelemetry> wordStats = new ArrayList<>();
 
     private int currentWordIndex = 0;
     private int completedChars = 0;
@@ -23,7 +28,9 @@ public class HumanRacer implements Racer {
     private long lastCheckpointMs = 0L;
     private int suspiciousSpikes = 0;
     private boolean flagged = false;
+    private boolean persisted = false;
     private Long finishTimeMs = null;
+    private List<Integer> secondBuckets = List.of();
 
     public HumanRacer(String id, Long userId, String displayName, String avatarId) {
         this.id = id;
@@ -33,14 +40,11 @@ public class HumanRacer implements Racer {
     }
 
     public synchronized boolean recordWordCheckpoint(int wordIndex, int wordLength, long serverElapsedMs, int typos, int totalWords) {
-        if (finishTimeMs != null) {
-            return false;
-        }
-        if (wordIndex != currentWordIndex) {
+        if (finishTimeMs != null || wordIndex != currentWordIndex) {
             return false;
         }
 
-        long dtMs = serverElapsedMs - lastCheckpointMs;
+        long dtMs = Math.max(1L, serverElapsedMs - lastCheckpointMs);
         if (currentWordIndex > 0 && wordLength >= 4 && dtMs < MIN_PLAUSIBLE_WORD_MS) {
             suspiciousSpikes++;
             if (suspiciousSpikes >= 3) {
@@ -49,10 +53,12 @@ public class HumanRacer implements Racer {
         }
         lastCheckpointMs = serverElapsedMs;
 
+        int safeTypos = Math.max(0, typos);
         currentWordIndex++;
         completedChars += wordLength + 1;
-        totalTypos += Math.max(0, typos);
+        totalTypos += safeTypos;
         ghostSteps.add(new GhostStep(wordIndex, serverElapsedMs));
+        wordStats.add(new WordTelemetry(wordIndex, dtMs, safeTypos));
 
         if (currentWordIndex >= 6 && currentWpm(serverElapsedMs) > MAX_PLAUSIBLE_WPM) {
             flagged = true;
@@ -65,6 +71,103 @@ public class HumanRacer implements Racer {
             }
         }
         return true;
+    }
+
+    public synchronized void setSecondBuckets(List<Integer> buckets) {
+        if (buckets == null || buckets.isEmpty()) {
+            return;
+        }
+        int totalBucketChars = buckets.stream().mapToInt(v -> v == null ? 0 : Math.max(0, v)).sum();
+        // Sanity check: ignore tampered/empty arrays that wildly exceed actual passage characters
+        if (totalBucketChars > 0 && totalBucketChars <= completedChars + 40) {
+            this.secondBuckets = List.copyOf(buckets);
+        }
+    }
+
+    public synchronized boolean markPersistedIfFirst() {
+        if (persisted) return false;
+        persisted = true;
+        return true;
+    }
+
+    public synchronized List<WordTelemetry> wordStats() {
+        return List.copyOf(wordStats);
+    }
+
+    public synchronized List<ServerEvents.WpmPoint> buildRollingWpmSeries(List<String> passageWords) {
+        if (!secondBuckets.isEmpty() && finishTimeMs != null) {
+            return buildPerSecondSeries(finishTimeMs);
+        }
+        return buildCharWindowFallback(passageWords);
+    }
+
+    private List<ServerEvents.WpmPoint> buildPerSecondSeries(long totalMs) {
+        double totalSec = Math.max(0.5, totalMs / 1000.0);
+        int fullSeconds = (int) Math.floor(totalSec);
+        double remainderSec = totalSec - fullSeconds;
+
+        int lastIdx = Math.max(0, Math.min(secondBuckets.size() - 1, fullSeconds));
+        List<ServerEvents.WpmPoint> points = new ArrayList<>();
+
+        boolean foldTail = fullSeconds >= 1 && remainderSec > 0.0 && remainderSec < 0.4;
+        int loopEnd = foldTail ? fullSeconds - 1 : lastIdx;
+
+        for (int s = 0; s <= loopEnd; s++) {
+            int chars = (s < secondBuckets.size() && secondBuckets.get(s) != null)
+                    ? Math.max(0, secondBuckets.get(s))
+                    : 0;
+
+            double durationSec = 1.0;
+            double plotTimeSec = s + 1.0;
+
+            if (foldTail && s == loopEnd) {
+                int tailChars = (fullSeconds < secondBuckets.size() && secondBuckets.get(fullSeconds) != null)
+                        ? Math.max(0, secondBuckets.get(fullSeconds))
+                        : 0;
+                chars += tailChars;
+                durationSec = 1.0 + remainderSec;
+                plotTimeSec = Math.round(totalSec * 10.0) / 10.0;
+            } else if (!foldTail && s == fullSeconds && remainderSec >= 0.4) {
+                durationSec = remainderSec;
+                plotTimeSec = Math.round(totalSec * 10.0) / 10.0;
+            }
+
+            int wpm = (int) Math.round((chars * 12.0) / durationSec);
+            wpm = Math.min(280, Math.max(0, wpm));
+            points.add(new ServerEvents.WpmPoint(plotTimeSec, wpm));
+        }
+
+        return points;
+    }
+
+    // Fallback when reconnecting mid-race: 25-char (5 standard words) sliding window
+    private List<ServerEvents.WpmPoint> buildCharWindowFallback(List<String> passageWords) {
+        List<ServerEvents.WpmPoint> points = new ArrayList<>();
+        if (ghostSteps.isEmpty()) {
+            return points;
+        }
+        for (int i = 0; i < ghostSteps.size(); i++) {
+            int chars = 0;
+            int startIdx = i;
+            while (startIdx >= 0) {
+                int wIdx = ghostSteps.get(startIdx).w();
+                int len = (wIdx >= 0 && wIdx < passageWords.size()) ? passageWords.get(wIdx).length() : 5;
+                chars += len + 1;
+                if (chars >= 25 || startIdx == 0) {
+                    break;
+                }
+                startIdx--;
+            }
+            long windowStartMs = (startIdx == 0) ? 0L : ghostSteps.get(startIdx - 1).t();
+            long windowEndMs = ghostSteps.get(i).t();
+            long spanMs = Math.max(400L, windowEndMs - windowStartMs);
+
+            int wpm = (int) Math.round((chars / 5.0) / (spanMs / 60_000.0));
+            wpm = Math.min(280, Math.max(0, wpm));
+            double timeSec = Math.round((windowEndMs / 1000.0) * 10.0) / 10.0;
+            points.add(new ServerEvents.WpmPoint(timeSec, wpm));
+        }
+        return points;
     }
 
     public Long userId() { return userId; }

@@ -50,7 +50,6 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
     bucketCounts[key] = (bucketCounts[key] || 0) + 1;
   });
 
-  // Draw ghosts underneath live racers, and your own PFP on top
   const orderedRacers = [...racers].sort((a, b) => {
     if (a.id === playerId) return 1;
     if (b.id === playerId) return -1;
@@ -139,19 +138,19 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
             const avatar = getAvatar(r.avatarId);
             const isMe = r.id === playerId;
             const isGhost = r.type === "GHOST";
-            const isFrozen = r.activeDebuff === "FREEZE" && (r.debuffRemainingMs || 0) > 0;
-            const isGlitched = r.activeDebuff === "GLITCH" && (r.debuffRemainingMs || 0) > 0;
-            const hasShield = (r.shieldRemainingMs || 0) > 0;
+            const debuff = (r.debuffRemainingMs || 0) > 0 ? r.activeDebuff : null;
+            const hasArmedTrap = (r.armedTrapFuseMs || 0) > 0;
 
             let ringColor = isGhost
-              ? "#cbd5e1"
+              ? avatar.color
               : isMe
               ? "#4ade80"
               : r.rank === 1
               ? "#fbbf24"
               : avatar.color;
-            if (isFrozen) ringColor = "#67e8f9";
-            else if (isGlitched) ringColor = "#e879f9";
+            if (debuff === "DETOUR") ringColor = "#f97316";
+            else if (debuff === "MIRROR") ringColor = "#e879f9";
+            else if (debuff === "FOG") ringColor = "#94a3b8";
 
             const x = Math.max(20, Math.min(220, pt.x + spreadOffset));
             const y = pt.y;
@@ -162,30 +161,30 @@ export default function RaceMinimap({ trackId, racers, playerId }) {
                 className="minimap-pin"
                 style={{
                   transform: `translate(${x}px, ${y}px)`,
-                  opacity: isGhost ? 0.68 : 1,
+                  opacity: isGhost ? 0.72 : 1,
                 }}
               >
                 <title>
                   #{r.rank} {r.displayName} ({r.wpm} WPM)
                 </title>
-                {hasShield && (
+                {hasArmedTrap && (
                   <circle
                     r={isMe ? 19 : 17}
                     fill="none"
-                    stroke="#2dd4bf"
+                    stroke="#ef4444"
                     strokeWidth="2"
                     strokeDasharray="4 3"
                   />
                 )}
                 <circle
                   r={isMe ? 15 : 13}
-                  fill={isFrozen ? "#083344" : avatar.bg}
+                  fill={debuff === "DETOUR" ? "#431407" : avatar.bg}
                   stroke={ringColor}
                   strokeWidth={isMe ? 3 : 2}
                   strokeDasharray={isGhost ? "3 2" : undefined}
                 />
                 <text x="0" y="5" textAnchor="middle" fontSize={isMe ? "14" : "12"}>
-                  {isFrozen ? "❄️" : avatar.icon}
+                  {debuff === "DETOUR" ? "🚧" : avatar.icon}
                 </text>
                 <g transform="translate(11, -11)">
                   <circle r="7" fill="#0f172a" stroke={ringColor} strokeWidth="1.5" />

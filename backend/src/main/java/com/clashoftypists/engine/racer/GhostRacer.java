@@ -6,6 +6,7 @@ public class GhostRacer implements Racer {
 
     private final String id;
     private final String displayName;
+    private final String avatarId;
     private final List<GhostStep> timeline;
     private final List<String> passageWords;
     private final int recordedWpm;
@@ -19,7 +20,8 @@ public class GhostRacer implements Racer {
 
     public GhostRacer(
             String id,
-            String sourceName,
+            String displayName,
+            String avatarId,
             List<GhostStep> timeline,
             List<String> passageWords,
             int recordedWpm,
@@ -27,7 +29,8 @@ public class GhostRacer implements Racer {
             long recordedFinishTimeMs
     ) {
         this.id = id;
-        this.displayName = sourceName + " (Ghost)";
+        this.displayName = displayName;
+        this.avatarId = avatarId;
         this.timeline = timeline;
         this.passageWords = passageWords;
         this.recordedWpm = recordedWpm;
@@ -70,7 +73,7 @@ public class GhostRacer implements Racer {
     public String displayName() { return displayName; }
 
     @Override
-    public String avatarId() { return "ghost"; }
+    public String avatarId() { return avatarId; }
 
     @Override
     public RacerType type() { return RacerType.GHOST; }

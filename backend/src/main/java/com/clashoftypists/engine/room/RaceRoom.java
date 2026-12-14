@@ -5,6 +5,7 @@ import com.clashoftypists.engine.racer.BotPersonality;
 import com.clashoftypists.engine.racer.BotRacer;
 import com.clashoftypists.engine.racer.GhostRacer;
 import com.clashoftypists.engine.racer.HumanRacer;
+import com.clashoftypists.engine.racer.PendingTrap;
 import com.clashoftypists.engine.racer.PowerUpType;
 import com.clashoftypists.engine.racer.Racer;
 import com.clashoftypists.engine.racer.RacerEffects;
@@ -14,6 +15,7 @@ import com.clashoftypists.ws.dto.WsEnvelope;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,11 +36,14 @@ public class RaceRoom {
     private static final int QUICK_PLAY_SCAN_SECONDS = 5;
     private static final long TICK_INTERVAL_MS = 150L;
     private static final long MAX_RACE_DURATION_MS = 180_000L;
+    private static final long POST_HUMAN_GRACE_MS = 25_000L;
     private static final long RECONNECT_GRACE_SECONDS = 10L;
 
-    private static final long GLITCH_DURATION_MS = 3_500L;
-    private static final long FREEZE_DURATION_MS = 1_800L;
-    private static final long SHIELD_DURATION_MS = 8_000L;
+    private static final long TRAP_FUSE_MS = 1_500L;
+    private static final long FOG_DURATION_MS = 4_000L;
+    private static final long MIRROR_DURATION_MS = 3_500L;
+    private static final long DETOUR_BOT_DURATION_MS = 1_800L;
+    private static final long DETOUR_HUMAN_MAX_MS = 6_000L;
 
     private final String roomCode;
     private final String mode;
@@ -48,7 +53,7 @@ public class RaceRoom {
     private final Passage passage;
     private final ScheduledExecutorService scheduler;
     private final Consumer<WsEnvelope> broadcaster;
-    private final BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted;
+    private final BiConsumer<RaceRoom, HumanRacer> onHumanFinished;
     private final Runnable onRoomAbandoned;
 
     private final Map<String, Racer> racers = new ConcurrentHashMap<>();
@@ -59,6 +64,7 @@ public class RaceRoom {
     private volatile String hostId;
     private volatile RoomState state = RoomState.WAITING;
     private volatile long raceStartEpochMs = 0L;
+    private volatile long allHumansFinishedAtMs = -1L;
     private ScheduledFuture<?> activeTask;
 
     public RaceRoom(
@@ -70,7 +76,7 @@ public class RaceRoom {
             Passage passage,
             ScheduledExecutorService scheduler,
             Consumer<WsEnvelope> broadcaster,
-            BiConsumer<RaceRoom, List<HumanRacer>> onRaceCompleted,
+            BiConsumer<RaceRoom, HumanRacer> onHumanFinished,
             Runnable onRoomAbandoned
     ) {
         this.roomCode = roomCode;
@@ -81,7 +87,7 @@ public class RaceRoom {
         this.passage = passage;
         this.scheduler = scheduler;
         this.broadcaster = broadcaster;
-        this.onRaceCompleted = onRaceCompleted;
+        this.onHumanFinished = onHumanFinished;
         this.onRoomAbandoned = onRoomAbandoned;
     }
 
@@ -163,9 +169,8 @@ public class RaceRoom {
         if (racers.size() >= MAX_PLAYERS) {
             return "Room is full";
         }
-        boolean alreadyHasGhost = racers.values().stream().anyMatch(r -> r.type() == RacerType.GHOST);
-        if (alreadyHasGhost) {
-            return "A record ghost is already in this room";
+        if (racers.containsKey(ghost.id())) {
+            return "That ghost is already in this room";
         }
 
         racers.put(ghost.id(), ghost);
@@ -265,6 +270,13 @@ public class RaceRoom {
         }
 
         if (state == RoomState.COUNTDOWN || state == RoomState.RACING) {
+            // If every human has already finished and is just leaving the live results table, close immediately
+            if (connectedHumans.isEmpty() && allHumansFinishedAtMs > 0) {
+                cancelActiveTask();
+                state = RoomState.FINISHED;
+                return true;
+            }
+
             ScheduledFuture<?> existing = disconnectTimers.remove(playerId);
             if (existing != null) {
                 existing.cancel(false);
@@ -332,6 +344,7 @@ public class RaceRoom {
 
         state = RoomState.RACING;
         raceStartEpochMs = System.currentTimeMillis();
+        allHumansFinishedAtMs = -1L;
         broadcaster.accept(new WsEnvelope("RACE_STARTED", new ServerEvents.RaceStarted(raceStartEpochMs)));
 
         activeTask = scheduler.scheduleAtFixedRate(
@@ -342,7 +355,7 @@ public class RaceRoom {
         );
     }
 
-    public void onWordCheckpoint(String playerId, int wordIndex, int typos) {
+    public void onWordCheckpoint(String playerId, int wordIndex, int typos, List<Integer> secondBuckets) {
         if (state != RoomState.RACING) {
             return;
         }
@@ -351,21 +364,59 @@ public class RaceRoom {
             return;
         }
 
+        long serverElapsedMs = Math.max(1L, System.currentTimeMillis() - raceStartEpochMs);
+        if (human.effects().activeDebuff(serverElapsedMs) == PowerUpType.DETOUR) {
+            return;
+        }
+
         List<String> words = passage.words();
         if (wordIndex < 0 || wordIndex >= words.size()) {
             return;
         }
 
-        long serverElapsedMs = Math.max(1L, System.currentTimeMillis() - raceStartEpochMs);
         int wordLength = words.get(wordIndex).length();
-
         boolean accepted = human.recordWordCheckpoint(wordIndex, wordLength, serverElapsedMs, typos, words.size());
-        if (accepted) {
-            human.effects().recordWordResult(typos, sabotageEnabled);
-            if (allActiveHumansFinished()) {
+        if (!accepted) {
+            return;
+        }
+
+        if (secondBuckets != null && !secondBuckets.isEmpty()) {
+            human.setSecondBuckets(secondBuckets);
+        }
+
+        human.effects().recordWordResult(typos, sabotageEnabled);
+        evaluateTrapForRacer(human, serverElapsedMs);
+
+        if (human.isFinished()) {
+            if (onHumanFinished != null) {
+                onHumanFinished.accept(this, human);
+            }
+
+            List<ServerEvents.RacerSnapshot> snapshots = buildSnapshots(serverElapsedMs);
+            ServerEvents.RaceTelemetry telemetry = buildTelemetryForHuman(human);
+            broadcaster.accept(new WsEnvelope(
+                    "PLAYER_FINISHED",
+                    new ServerEvents.PlayerFinished(roomCode, human.id(), telemetry, snapshots)
+            ));
+
+            if (allActiveHumansFinished() && allHumansFinishedAtMs < 0) {
+                allHumansFinishedAtMs = serverElapsedMs;
+            }
+            if (allRacersFinished()) {
                 finishRace();
             }
         }
+    }
+
+    public void onClearDetour(String playerId, String word) {
+        if (state != RoomState.RACING) {
+            return;
+        }
+        Racer racer = racers.get(playerId);
+        if (racer == null) {
+            return;
+        }
+        racer.effects().clearDetour(word);
     }
 
     public synchronized String usePowerUp(String requesterId) {
@@ -387,50 +438,48 @@ public class RaceRoom {
         }
 
         long elapsedMs = Math.max(1L, System.currentTimeMillis() - raceStartEpochMs);
-
-        if (held == PowerUpType.SHIELD) {
-            attacker.effects().consumeHeldPowerUp();
-            attacker.effects().activateShield(elapsedMs, SHIELD_DURATION_MS);
-            broadcaster.accept(new WsEnvelope(
-                    "SABOTAGE_EVENT",
-                    new ServerEvents.SabotageEvent(
-                            attacker.id(),
-                            attacker.displayName(),
-                            attacker.id(),
-                            attacker.displayName(),
-                            PowerUpType.SHIELD,
-                            false,
-                            SHIELD_DURATION_MS
-                    )
-            ));
-            return null;
-        }
-
-        Racer target = selectTarget(attacker, held, elapsedMs);
+        Racer target = selectLeaderOrRunnerUp(attacker, elapsedMs);
         if (target == null) {
             return "No active opponent to target";
         }
 
-        attacker.effects().consumeHeldPowerUp();
-        long duration = (held == PowerUpType.FREEZE) ? FREEZE_DURATION_MS : GLITCH_DURATION_MS;
-        boolean landed = target.effects().applyDebuff(held, elapsedMs, duration);
+        int totalWords = passage.words().size();
+        int trapWordIndex = Math.min(totalWords - 1, target.currentWordIndex() + 2);
+        PendingTrap trap = new PendingTrap(
+                "trap_" + UUID.randomUUID().toString().substring(0, 6),
+                attacker.id(),
+                attacker.displayName(),
+                target.id(),
+                target.displayName(),
+                held,
+                trapWordIndex,
+                elapsedMs,
+                elapsedMs + TRAP_FUSE_MS
+        );
 
+        if (!target.effects().armTrap(trap)) {
+            return target.displayName() + " already has a trap armed!";
+        }
+
+        attacker.effects().consumeHeldPowerUp();
         broadcaster.accept(new WsEnvelope(
                 "SABOTAGE_EVENT",
                 new ServerEvents.SabotageEvent(
+                        "ARMED",
                         attacker.id(),
                         attacker.displayName(),
                         target.id(),
                         target.displayName(),
                         held,
-                        !landed,
-                        landed ? duration : 0L
+                        trapWordIndex,
+                        TRAP_FUSE_MS,
+                        null
                 )
         ));
         return null;
     }
 
-    private Racer selectTarget(Racer attacker, PowerUpType powerUp, long elapsedMs) {
+    private Racer selectLeaderOrRunnerUp(Racer attacker, long elapsedMs) {
         List<Racer> activeSorted = sortRacers(elapsedMs).stream()
                 .filter(r -> !r.isFinished() && r.type() != RacerType.GHOST)
                 .toList();
@@ -438,27 +487,65 @@ public class RaceRoom {
         if (activeSorted.size() <= 1) {
             return null;
         }
-
-        if (powerUp == PowerUpType.FREEZE) {
-            for (Racer candidate : activeSorted) {
-                if (!candidate.id().equals(attacker.id())) {
-                    return candidate;
-                }
-            }
-            return null;
-        }
-
-        int attackerIdx = -1;
-        for (int i = 0; i < activeSorted.size(); i++) {
-            if (activeSorted.get(i).id().equals(attacker.id())) {
-                attackerIdx = i;
-                break;
+        for (Racer candidate : activeSorted) {
+            if (!candidate.id().equals(attacker.id())) {
+                return candidate;
             }
         }
-        if (attackerIdx > 0) {
-            return activeSorted.get(attackerIdx - 1);
+        return null;
+    }
+
+    private void evaluateTrapForRacer(Racer target, long elapsedMs) {
+        PendingTrap trap = target.effects().armedTrap();
+        if (trap == null) {
+            return;
         }
-        return activeSorted.get(1);
+
+        // Speed Dodge: racer passed the trapped word before the 1.5s fuse detonated!
+        if (target.currentWordIndex() > trap.trapWordIndex()) {
+            target.effects().clearArmedTrap();
+            target.effects().recordClutchDodge();
+            broadcaster.accept(new WsEnvelope(
+                    "SABOTAGE_EVENT",
+                    new ServerEvents.SabotageEvent(
+                            "DODGED",
+                            trap.attackerId(),
+                            trap.attackerName(),
+                            target.id(),
+                            target.displayName(),
+                            trap.powerUp(),
+                            trap.trapWordIndex(),
+                            0L,
+                            null
+                    )
+            ));
+            return;
+        }
+
+        // Fuse expired while racer is still at or before the trap word -> Detonate!
+        if (elapsedMs >= trap.detonateAtMs()) {
+            target.effects().clearArmedTrap();
+            long duration = switch (trap.powerUp()) {
+                case FOG -> FOG_DURATION_MS;
+                case MIRROR -> MIRROR_DURATION_MS;
+                case DETOUR -> target.type() == RacerType.BOT ? DETOUR_BOT_DURATION_MS : DETOUR_HUMAN_MAX_MS;
+            };
+            String detourWord = target.effects().applyDebuff(trap.powerUp(), elapsedMs, duration);
+            broadcaster.accept(new WsEnvelope(
+                    "SABOTAGE_EVENT",
+                    new ServerEvents.SabotageEvent(
+                            "HIT",
+                            trap.attackerId(),
+                            trap.attackerName(),
+                            target.id(),
+                            target.displayName(),
+                            trap.powerUp(),
+                            trap.trapWordIndex(),
+                            duration,
+                            detourWord
+                    )
+            ));
+        }
     }
 
     private void onTick() {
@@ -472,6 +559,7 @@ public class RaceRoom {
 
             for (Racer racer : racers.values()) {
                 racer.onTick(elapsedMs, totalWords);
+                evaluateTrapForRacer(racer, elapsedMs);
             }
 
             if (sabotageEnabled) {
@@ -488,7 +576,10 @@ public class RaceRoom {
             List<ServerEvents.RacerSnapshot> snapshots = buildSnapshots(elapsedMs);
             broadcaster.accept(new WsEnvelope("TICK_SNAPSHOT", new ServerEvents.TickSnapshot(elapsedMs, snapshots)));
 
-            if (allActiveHumansFinished() || elapsedMs >= MAX_RACE_DURATION_MS) {
+            boolean graceExpired = allHumansFinishedAtMs > 0
+                    && (elapsedMs - allHumansFinishedAtMs) >= POST_HUMAN_GRACE_MS;
+
+            if (allRacersFinished() || graceExpired || elapsedMs >= MAX_RACE_DURATION_MS) {
                 finishRace();
             }
         } catch (Exception e) {
@@ -505,31 +596,104 @@ public class RaceRoom {
         disconnectTimers.values().forEach(f -> f.cancel(false));
         disconnectTimers.clear();
 
-        if (onRaceCompleted != null) {
-            List<HumanRacer> finishedHumans = racers.values().stream()
+        if (onHumanFinished != null) {
+            racers.values().stream()
                     .filter(r -> r instanceof HumanRacer && r.isFinished())
                     .map(r -> (HumanRacer) r)
-                    .toList();
-            if (!finishedHumans.isEmpty()) {
-                onRaceCompleted.accept(this, finishedHumans);
-            }
+                    .forEach(h -> onHumanFinished.accept(this, h));
         }
 
         long elapsedMs = currentElapsedMs();
         List<ServerEvents.RacerSnapshot> finalResults = buildSnapshots(elapsedMs);
-        broadcaster.accept(new WsEnvelope("RACE_FINISHED", new ServerEvents.RaceFinished(roomCode, finalResults)));
+        broadcaster.accept(new WsEnvelope(
+                "RACE_FINISHED",
+                new ServerEvents.RaceFinished(roomCode, finalResults, computeLobbyChokePoint())
+        ));
     }
 
+    private ServerEvents.RaceTelemetry buildTelemetryForHuman(HumanRacer human) {
+        List<ServerEvents.WpmPoint> series = human.buildRollingWpmSeries(passage.words());
+        int peakWpm = series.stream().mapToInt(ServerEvents.WpmPoint::wpm).max().orElse(0);
+        return new ServerEvents.RaceTelemetry(
+                series,
+                computeLobbyChokePoint(),
+                peakWpm,
+                human.clutchDodges()
+        );
+    }
+
+    private ServerEvents.ChokePoint computeLobbyChokePoint() {
+        List<String> words = passage.words();
+        if (words.isEmpty()) {
+            return null;
+        }
+        Map<Integer, Integer> typoSum = new HashMap<>();
+        Map<Integer, Long> durationSum = new HashMap<>();
+        Map<Integer, Integer> counts = new HashMap<>();
+
+        for (Racer r : racers.values()) {
+            if (r instanceof HumanRacer human) {
+                for (HumanRacer.WordTelemetry wt : human.wordStats()) {
+                    typoSum.merge(wt.wordIndex(), wt.typos(), Integer::sum);
+                    durationSum.merge(wt.wordIndex(), wt.durationMs(), Long::sum);
+                    counts.merge(wt.wordIndex(), 1, Integer::sum);
+                }
+            }
+        }
+
+        int worstIdx = -1;
+        int worstTypos = -1;
+        double worstMsPerChar = -1.0;
+
+        for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+            int idx = entry.getKey();
+            if (idx < 0 || idx >= words.size()) continue;
+
+            int cnt = Math.max(1, entry.getValue());
+            int typos = typoSum.getOrDefault(idx, 0);
+            long avgMs = durationSum.getOrDefault(idx, 0L) / cnt;
+            double msPerChar = (double) avgMs / Math.max(1, words.get(idx).length());
+
+            if (typos > worstTypos || (typos == worstTypos && msPerChar > worstMsPerChar)) {
+                worstTypos = typos;
+                worstMsPerChar = msPerChar;
+                worstIdx = idx;
+            }
+        }
+
+        if (worstIdx < 0) {
+            return null;
+        }
+        int cnt = Math.max(1, counts.getOrDefault(worstIdx, 1));
+        return new ServerEvents.ChokePoint(
+                worstIdx,
+                words.get(worstIdx),
+                typoSum.getOrDefault(worstIdx, 0),
+                durationSum.getOrDefault(worstIdx, 0L) / cnt
+        );
+    }
     private boolean allActiveHumansFinished() {
         if (connectedHumans.isEmpty() && disconnectTimers.isEmpty()) {
             return true;
         }
         if (!disconnectTimers.isEmpty()) {
-            return false; // Wait for disconnected player's 10s grace window
+            return false;
         }
         for (String humanId : connectedHumans) {
             Racer racer = racers.get(humanId);
             if (racer != null && racer.type() == RacerType.HUMAN && !racer.isFinished()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean allRacersFinished() {
+        if (racers.isEmpty()) {
+            return true;
+        }
+        for (Racer r : racers.values()) {
+            if (!r.isFinished()) {
                 return false;
             }
         }
@@ -555,6 +719,7 @@ public class RaceRoom {
         for (int i = 0; i < sorted.size(); i++) {
             Racer r = sorted.get(i);
             RacerEffects fx = r.effects();
+            PendingTrap trap = fx.armedTrap();
             snapshots.add(new ServerEvents.RacerSnapshot(
                     r.id(),
                     r.displayName(),
@@ -571,7 +736,11 @@ public class RaceRoom {
                     fx.heldPowerUp(),
                     fx.activeDebuff(elapsedMs),
                     fx.debuffRemainingMs(elapsedMs),
-                    fx.shieldRemainingMs(elapsedMs),
+                    fx.activeDetourWord(elapsedMs),
+                    trap != null ? trap.trapWordIndex() : null,
+                    trap != null ? trap.powerUp() : null,
+                    fx.armedTrapRemainingMs(elapsedMs),
+                    r.clutchDodges(),
                     r.isFlagged()
             ));
         }

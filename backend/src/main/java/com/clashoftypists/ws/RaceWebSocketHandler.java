@@ -77,7 +77,8 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 case "QUICK_PLAY" -> handleQuickPlay(session, payloadNode);
                 case "RECONNECT_ROOM" -> handleReconnectRoom(session, payloadNode);
                 case "ADD_BOT" -> handleAddBot(session, payloadNode);
-                case "ADD_GHOST" -> handleAddGhost(session);
+                case "ADD_GHOST" -> handleAddGhost(session, payloadNode);
+                case "CLEAR_DETOUR" -> handleClearDetour(session, payloadNode);
                 case "LEAVE_ROOM" -> detachFromPreviousRoom(session.getId());
                 case "START_RACE" -> handleStartRace(session);
                 case "WORD_CHECKPOINT" -> handleWordCheckpoint(session, payloadNode);
@@ -92,7 +93,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
-                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null, null);
+                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null, null, null);
 
         Passage customPassage = null;
         if (req.customContent() != null && !req.customContent().isBlank()) {
@@ -120,8 +121,11 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         room.addHuman(playerId, id.userId(), id.displayName(), id.avatarId());
 
         if (req.spawnRecordGhost() && customPassage == null) {
-            persistenceService.loadRecordGhost(room.passage())
-                    .ifPresent(ghost -> room.addGhost(null, ghost, false));
+            boolean wantPb = "PB".equalsIgnoreCase(req.ghostType());
+            Optional<GhostRacer> maybeGhost = wantPb
+                    ? persistenceService.loadPersonalBestGhost(room.passage(), id.userId(), id.displayName())
+                    : persistenceService.loadRecordGhost(room.passage());
+            maybeGhost.ifPresent(ghost -> room.addGhost(null, ghost, false));
         }
 
         sessionRegistry.bindToRoom(session.getId(), room.roomCode(), playerId);
@@ -197,9 +201,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void handleReconnectRoom(WebSocketSession session, JsonNode payloadNode) {
-        if (payloadNode == null || payloadNode.isNull()) {
-            return;
-        }
+        if (payloadNode == null || payloadNode.isNull()) return;
         ClientEvents.ReconnectRoom req = jsonMapper.treeToValue(payloadNode, ClientEvents.ReconnectRoom.class);
         RaceRoom room = roomManager.getRoom(req.roomCode());
         if (room == null) {
@@ -241,7 +243,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    private void handleAddGhost(WebSocketSession session) {
+    private void handleAddGhost(WebSocketSession session, JsonNode payloadNode) {
         SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
         if (binding == null) {
             sendError(session, "NOT_IN_ROOM", "Join or create a room first");
@@ -253,13 +255,26 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         if (room.passage().id() <= 0) {
-            sendError(session, "NO_GHOST_CUSTOM", "Record ghosts are only available on official curated passages.");
+            sendError(session, "NO_GHOST_CUSTOM", "Ghosts are only available on official curated passages.");
             return;
         }
 
-        Optional<GhostRacer> maybeGhost = persistenceService.loadRecordGhost(room.passage());
+        String ghostType = "RECORD";
+        if (payloadNode != null && !payloadNode.isNull()) {
+            ClientEvents.AddGhost req = jsonMapper.treeToValue(payloadNode, ClientEvents.AddGhost.class);
+            if (req.ghostType() != null && !req.ghostType().isBlank()) {
+                ghostType = req.ghostType().trim().toUpperCase();
+            }
+        }
+
+        HumanRacer requester = room.getHuman(binding.playerId());
+        Optional<GhostRacer> maybeGhost = "PB".equals(ghostType) && requester != null
+                ? persistenceService.loadPersonalBestGhost(room.passage(), requester.userId(), requester.displayName())
+                : persistenceService.loadRecordGhost(room.passage());
+
         if (maybeGhost.isEmpty()) {
-            sendError(session, "NO_GHOST_YET", "No ghost recorded for \"" + room.passage().title() + "\" yet — finish one race to set the record!");
+            String kind = "PB".equals(ghostType) ? "personal best ghost" : "record ghost";
+            sendError(session, "NO_GHOST_YET", "No " + kind + " saved for \"" + room.passage().title() + "\" yet — finish one race first!");
             return;
         }
 
@@ -267,6 +282,17 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         if (error != null) {
             sendError(session, "ADD_GHOST_FAILED", error);
         }
+    }
+
+    private void handleClearDetour(WebSocketSession session, JsonNode payloadNode) {
+        if (payloadNode == null || payloadNode.isNull()) return;
+        SessionRegistry.SessionBinding binding = sessionRegistry.getBinding(session.getId());
+        if (binding == null) return;
+        RaceRoom room = roomManager.getRoom(binding.roomCode());
+        if (room == null) return;
+
+        ClientEvents.ClearDetour req = jsonMapper.treeToValue(payloadNode, ClientEvents.ClearDetour.class);
+        room.onClearDetour(binding.playerId(), req.word());
     }
 
     private void handleStartRace(WebSocketSession session) {
@@ -295,7 +321,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
         if (room == null) return;
 
         ClientEvents.WordCheckpoint checkpoint = jsonMapper.treeToValue(payloadNode, ClientEvents.WordCheckpoint.class);
-        room.onWordCheckpoint(binding.playerId(), checkpoint.wordIndex(), checkpoint.typos());
+        room.onWordCheckpoint(binding.playerId(), checkpoint.wordIndex(), checkpoint.typos(), checkpoint.secondBuckets());
     }
 
     private void handleUsePowerUp(WebSocketSession session) {

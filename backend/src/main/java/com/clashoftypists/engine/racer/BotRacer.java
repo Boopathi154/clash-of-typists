@@ -57,11 +57,10 @@ public class BotRacer implements Racer {
         }
 
         PowerUpType debuff = effects.activeDebuff(elapsedMs);
-        if (debuff == PowerUpType.FREEZE) {
-            return;
+        if (debuff == PowerUpType.DETOUR) {
+            return; // Simulates pausing to type the detour gate word
         }
 
-        // Higher typo chances break bot streaks naturally and keep accuracy human-like
         double stumbleChance = switch (personality) {
             case STEADY -> 0.09;
             case SPRINTER -> 0.16;
@@ -83,8 +82,10 @@ public class BotRacer implements Racer {
         if (codeMode) {
             paceMultiplier *= CODE_MODE_MULTIPLIER;
         }
-        if (debuff == PowerUpType.GLITCH) {
-            paceMultiplier *= 0.55;
+        if (debuff == PowerUpType.FOG) {
+            paceMultiplier *= 0.62;
+        } else if (debuff == PowerUpType.MIRROR) {
+            paceMultiplier *= 0.58;
         }
 
         double effectiveWpm = Math.max(12.0, baseTargetWpm * paceMultiplier);

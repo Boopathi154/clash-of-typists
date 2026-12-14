@@ -25,8 +25,23 @@ public final class ServerEvents {
             PowerUpType heldPowerUp,
             PowerUpType activeDebuff,
             long debuffRemainingMs,
-            long shieldRemainingMs,
+            String detourWord,
+            Integer armedTrapWordIndex,
+            PowerUpType armedTrapType,
+            long armedTrapFuseMs,
+            int clutchDodges,
             boolean flagged
+    ) {}
+
+    public record WpmPoint(double timeSec, int wpm) {}
+
+    public record ChokePoint(int wordIndex, String word, int totalTypos, long avgMs) {}
+
+    public record RaceTelemetry(
+            List<WpmPoint> rollingWpm,
+            ChokePoint chokePoint,
+            int peakWpm,
+            int clutchDodges
     ) {}
 
     public record RoomJoined(
@@ -68,18 +83,28 @@ public final class ServerEvents {
     ) {}
 
     public record SabotageEvent(
+            String status, // ARMED | HIT | DODGED
             String attackerId,
             String attackerName,
             String targetId,
             String targetName,
             PowerUpType powerUp,
-            boolean blockedByShield,
-            long durationMs
+            int trapWordIndex,
+            long durationMs,
+            String detourWord
+    ) {}
+
+    public record PlayerFinished(
+            String roomCode,
+            String playerId,
+            RaceTelemetry telemetry,
+            List<RacerSnapshot> racers
     ) {}
 
     public record RaceFinished(
             String roomCode,
-            List<RacerSnapshot> results
+            List<RacerSnapshot> results,
+            ChokePoint lobbyChokePoint
     ) {}
 
     public record ErrorEvent(String code, String message) {}

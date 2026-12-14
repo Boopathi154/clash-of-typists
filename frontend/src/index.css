@@ -438,6 +438,18 @@ button.ghost-btn:hover:not(:disabled) {
   background: #334155;
 }
 
+button.ghost-pb-btn {
+  background: #451a03;
+  border: 1px dashed #fbbf24;
+  color: #fde68a;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+}
+
+button.ghost-pb-btn:hover:not(:disabled) {
+  background: #78350f;
+}
+
 button.mini-btn {
   padding: 5px 10px;
   font-size: 0.78rem;
@@ -550,6 +562,25 @@ button.mini-btn:hover:not(:disabled) {
   margin-bottom: 14px;
 }
 
+.telemetry-card {
+  border-color: #0284c7;
+}
+
+.telemetry-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
 .stat-tile {
   background: #0f172a;
   border: 1px solid #334155;
@@ -570,6 +601,39 @@ button.mini-btn:hover:not(:disabled) {
   color: #38bdf8;
   margin-top: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.stat-tile-value.choke-word {
+  color: #fb923c;
+  font-size: 1.15rem;
+  word-break: break-word;
+}
+
+.stat-tile-sub {
+  font-size: 0.76rem;
+  color: #94a3b8;
+  margin-top: 3px;
+}
+
+.chart-wrap {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 12px 14px 8px;
+}
+
+.chart-title {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  color: #94a3b8;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.wpm-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
 }
 
 .empty-stats {
@@ -646,7 +710,7 @@ button.mini-btn:hover:not(:disabled) {
 .racer-row.ghost {
   border-style: dashed;
   border-color: #64748b;
-  opacity: 0.82;
+  opacity: 0.84;
 }
 
 .racer-meta {
@@ -710,22 +774,40 @@ button.mini-btn:hover:not(:disabled) {
   background: #3b0764;
 }
 
-.badge.shield {
-  color: #5eead4;
-  border-color: #0d9488;
-  background: #042f2e;
+.badge.dodge-badge {
+  color: #fef08a;
+  border-color: #eab308;
+  background: #422006;
 }
 
-.badge.freeze {
-  color: #67e8f9;
-  border-color: #0891b2;
-  background: #083344;
+.badge.fog {
+  color: #cbd5e1;
+  border-color: #64748b;
+  background: #1e293b;
 }
 
-.badge.glitch {
+.badge.mirror {
   color: #f0abfc;
   border-color: #c026d3;
   background: #4a044e;
+}
+
+.badge.detour {
+  color: #fdba74;
+  border-color: #ea580c;
+  background: #431407;
+}
+
+.badge.trap-armed {
+  color: #fecaca;
+  border-color: #ef4444;
+  background: #7f1d1d;
+}
+
+.badge.live-dot {
+  color: #4ade80;
+  border-color: #15803d;
+  background: #052e16;
 }
 
 .racer-stats {
@@ -760,7 +842,7 @@ button.mini-btn:hover:not(:disabled) {
   background: linear-gradient(90deg, #64748b, #cbd5e1);
 }
 
-/* Sabotage HUD & Live Feed */
+/* Sabotage v2 HUD (12-word streak bar + live feed) */
 .sabotage-hud {
   display: flex;
   justify-content: space-between;
@@ -778,6 +860,7 @@ button.mini-btn:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .streak-label {
@@ -787,24 +870,26 @@ button.mini-btn:hover:not(:disabled) {
   text-transform: uppercase;
 }
 
-.streak-pips {
-  display: flex;
-  gap: 6px;
-}
-
-.streak-pip {
-  width: 14px;
-  height: 14px;
-  border-radius: 999px;
+.streak-bar-wrap {
+  width: 124px;
+  height: 10px;
   background: #1e293b;
   border: 1px solid #475569;
-  transition: background 0.15s ease, transform 0.15s ease;
+  border-radius: 999px;
+  overflow: hidden;
 }
 
-.streak-pip.filled {
-  background: #c084fc;
-  border-color: #e9d5ff;
-  box-shadow: 0 0 8px rgba(192, 132, 252, 0.7);
+.streak-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #7e22ce, #e879f9);
+  transition: width 0.15s ease;
+}
+
+.streak-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #e9d5ff;
 }
 
 .powerup-btn {
@@ -843,22 +928,86 @@ button.mini-btn:hover:not(:disabled) {
   color: #f1f5f9;
 }
 
-.feed-item.freeze {
-  border-left-color: #22d3ee;
-  background: #083344;
-  color: #cffafe;
+.feed-item.armed {
+  border-left-color: #ef4444;
+  background: #450a0a;
+  color: #fecaca;
 }
 
-.feed-item.glitch {
+.feed-item.dodged {
+  border-left-color: #facc15;
+  background: #422006;
+  color: #fef08a;
+}
+
+.feed-item.fog {
+  border-left-color: #94a3b8;
+  background: #1e293b;
+  color: #e2e8f0;
+}
+
+.feed-item.mirror {
   border-left-color: #e879f9;
   background: #3b0764;
   color: #fae8ff;
 }
 
-.feed-item.shield {
-  border-left-color: #2dd4bf;
-  background: #042f2e;
-  color: #ccfbf1;
+.feed-item.detour {
+  border-left-color: #f97316;
+  background: #431407;
+  color: #ffedd5;
+}
+
+/* Trap Fuse & Detour Banners */
+@keyframes pulseAlert {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 16px 2px rgba(239, 68, 68, 0.65);
+  }
+}
+
+.trap-fuse-banner {
+  background: linear-gradient(90deg, #7f1d1d, #450a0a);
+  border: 1px solid #ef4444;
+  color: #fecaca;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  animation: pulseAlert 0.65s infinite;
+}
+
+.detour-banner {
+  background: linear-gradient(90deg, #7c2d12, #431407);
+  border: 2px solid #f97316;
+  color: #ffedd5;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detour-word-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.2rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: #0f172a;
+  color: #fdba74;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid #fb923c;
 }
 
 /* Active Effect States on Typing Card */
@@ -867,19 +1016,19 @@ button.mini-btn:hover:not(:disabled) {
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-.typing-card.shield-active {
-  border-color: #2dd4bf;
-  box-shadow: 0 0 18px rgba(45, 212, 191, 0.28);
+.typing-card.fog-active {
+  border-color: #94a3b8;
+  box-shadow: 0 0 22px rgba(148, 163, 184, 0.28);
 }
 
-.typing-card.freeze-active {
-  border-color: #22d3ee;
-  box-shadow: 0 0 22px rgba(34, 211, 238, 0.35);
-}
-
-.typing-card.glitch-active {
+.typing-card.mirror-active {
   border-color: #e879f9;
-  box-shadow: 0 0 20px rgba(232, 121, 249, 0.35);
+  box-shadow: 0 0 22px rgba(232, 121, 249, 0.35);
+}
+
+.typing-card.detour-active {
+  border-color: #f97316;
+  box-shadow: 0 0 24px rgba(249, 115, 22, 0.4);
 }
 
 .passage-stage {
@@ -887,62 +1036,23 @@ button.mini-btn:hover:not(:disabled) {
   cursor: text;
 }
 
-@keyframes glitchJitter {
-  0% {
-    transform: translate(0, 0) skewX(0deg);
-    filter: hue-rotate(0deg);
-  }
-  25% {
-    transform: translate(-2px, 1px) skewX(-1.4deg);
-    filter: hue-rotate(25deg) blur(0.6px);
-  }
-  50% {
-    transform: translate(2px, -1px) skewX(1.2deg);
-    filter: hue-rotate(-25deg);
-  }
-  75% {
-    transform: translate(-1px, -1px) skewX(-0.8deg);
-    filter: hue-rotate(15deg) blur(0.4px);
-  }
-  100% {
-    transform: translate(0, 0) skewX(0deg);
-    filter: hue-rotate(0deg);
-  }
+/* FOG blurs upcoming words so you cannot read ahead */
+.passage-stage.fogged .word.upcoming {
+  filter: blur(5px);
+  opacity: 0.32;
+  transition: filter 0.2s ease, opacity 0.2s ease;
 }
 
-.passage-stage.glitched .passage-box,
-.passage-stage.glitched .code-editor-box {
-  animation: glitchJitter 0.28s infinite;
-  text-shadow: 2px 0 rgba(232, 121, 249, 0.65), -2px 0 rgba(56, 189, 248, 0.65);
+/* MIRROR horizontally flips the active & upcoming words */
+.passage-stage.mirrored .word.active,
+.passage-stage.mirrored .word.upcoming {
+  transform: scaleX(-1);
 }
 
-.freeze-overlay {
-  position: absolute;
-  inset: 0;
-  border-radius: 12px;
-  background: rgba(8, 51, 68, 0.72);
-  backdrop-filter: blur(2px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  z-index: 5;
-  border: 2px solid #22d3ee;
-  pointer-events: none;
-}
-
-.freeze-overlay-title {
-  font-size: 1.35rem;
-  font-weight: 900;
-  color: #67e8f9;
-  letter-spacing: 0.06em;
-}
-
-.freeze-overlay-sub {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.9rem;
-  color: #cffafe;
+.word.trapped-word {
+  background: rgba(239, 68, 68, 0.22);
+  outline: 1.5px dashed #ef4444;
+  color: #fecaca;
 }
 
 .countdown-box {
@@ -1036,7 +1146,7 @@ button.mini-btn:hover:not(:disabled) {
   color: #94a3b8;
 }
 
-/* Whole-word colored live position underlines (stacked cleanly when racers share a word) */
+/* Whole-word colored live position underlines */
 .word-underlines {
   position: absolute;
   left: 2px;
@@ -1059,7 +1169,7 @@ button.mini-btn:hover:not(:disabled) {
   height: 0;
   background: transparent !important;
   border-bottom: 2.5px dashed;
-  opacity: 0.8;
+  opacity: 0.82;
 }
 
 .typing-input {
@@ -1074,16 +1184,25 @@ button.mini-btn:hover:not(:disabled) {
   background: #2a1215;
 }
 
-.typing-input.frozen {
-  border-color: #22d3ee;
-  background: #083344;
-  color: #67e8f9;
+.typing-input.detour {
+  border-color: #f97316;
+  background: #431407;
+  color: #ffedd5;
 }
 
 .typing-hint {
   margin-top: 8px;
   font-size: 0.8rem;
   color: #94a3b8;
+}
+
+.results-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
 .results-table {
@@ -1106,7 +1225,31 @@ button.mini-btn:hover:not(:disabled) {
   text-transform: uppercase;
 }
 
-/* Right-side Sticky SVG Minimap (Track Only) */
+.live-progress-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  color: #38bdf8;
+}
+
+.mini-progress-bar {
+  width: 56px;
+  height: 6px;
+  background: #0f172a;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid #334155;
+}
+
+.mini-progress-fill {
+  height: 100%;
+  background: #38bdf8;
+  transition: width 0.15s linear;
+}
+
+/* Right-side Sticky SVG Minimap */
 .minimap-card {
   position: sticky;
   top: 20px;
@@ -1159,6 +1302,10 @@ button.mini-btn:hover:not(:disabled) {
 
   .profile-summary {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .telemetry-grid {
+    grid-template-columns: 1fr;
   }
 }
 

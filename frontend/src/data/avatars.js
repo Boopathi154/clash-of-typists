@@ -12,6 +12,7 @@ const SPECIAL_AVATARS = {
   bot_sprinter: { id: "bot_sprinter", label: "TurboBot", icon: "🚀", color: "#f87171", bg: "#7f1d1d" },
   bot_finisher: { id: "bot_finisher", label: "ClutchBot", icon: "🎯", color: "#a78bfa", bg: "#4c1d95" },
   ghost: { id: "ghost", label: "Record Ghost", icon: "👻", color: "#cbd5e1", bg: "#1e293b" },
+  ghost_pb: { id: "ghost_pb", label: "PB Ghost", icon: "👻", color: "#fbbf24", bg: "#451a03" },
 };
 
 const ALL_AVATARS = Object.fromEntries([

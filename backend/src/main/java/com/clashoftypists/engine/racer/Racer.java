@@ -15,5 +15,6 @@ public interface Racer {
     Long finishTimeMs();
     RacerEffects effects();
     default boolean isFlagged() { return false; }
+    default int clutchDodges() { return effects().clutchDodges(); }
     void onTick(long elapsedMs, int totalWords);
 }

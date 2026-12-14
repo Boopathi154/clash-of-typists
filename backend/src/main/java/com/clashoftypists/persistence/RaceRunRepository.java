@@ -13,5 +13,9 @@ public interface RaceRunRepository extends JpaRepository<RaceRunEntity, Long> {
 
     Optional<RaceRunEntity> findFirstByPassageIdOrderByFinishTimeMsAsc(int passageId);
 
+    Optional<RaceRunEntity> findFirstByPassageIdAndUserIdOrderByFinishTimeMsAsc(int passageId, Long userId);
+
+    Optional<RaceRunEntity> findFirstByPassageIdAndDisplayNameIgnoreCaseOrderByFinishTimeMsAsc(int passageId, String displayName);
+
     List<RaceRunEntity> findTop10ByDisplayNameIgnoreCaseOrderByCreatedAtDesc(String displayName);
 }

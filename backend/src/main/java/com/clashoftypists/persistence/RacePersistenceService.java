@@ -45,34 +45,33 @@ public class RacePersistenceService {
     public RacePersistenceService(RaceRunRepository repository) {
         this.repository = repository;
     }
-    public void saveCompletedHumans(RaceRoom room, List<HumanRacer> finishedHumans) {
+
+    public void saveSingleHuman(RaceRoom room, HumanRacer human) {
         Passage passage = room.passage();
-        if (passage.id() <= 0) {
-            return; // Custom passages are ephemeral and excluded from global leaderboards
+        if (passage.id() <= 0 || !human.isFinished() || human.finishTimeMs() == null || human.isFlagged()) {
+            return;
         }
-        for (HumanRacer human : finishedHumans) {
-            if (!human.isFinished() || human.finishTimeMs() == null || human.isFlagged()) {
-                continue;
-            }
-            try {
-                RaceRunEntity entity = new RaceRunEntity();
-                entity.setUserId(human.userId());
-                entity.setRoomCode(room.roomCode());
-                entity.setDisplayName(human.displayName());
-                entity.setAvatarId(human.avatarId());
-                entity.setPassageId(passage.id());
-                entity.setPassageTitle(passage.title());
-                entity.setMode(passage.mode());
-                entity.setSabotageEnabled(room.sabotageEnabled());
-                entity.setWpm(human.currentWpm(human.finishTimeMs()));
-                entity.setAccuracy(human.accuracy());
-                entity.setFinishTimeMs(human.finishTimeMs());
-                entity.setGhostTimelineJson(jsonMapper.writeValueAsString(human.ghostTimeline()));
-                entity.setCreatedAt(Instant.now());
-                repository.save(entity);
-            } catch (Exception e) {
-                System.err.println("Failed to persist run for " + human.displayName() + ": " + e.getMessage());
-            }
+        if (!human.markPersistedIfFirst()) {
+            return;
+        }
+        try {
+            RaceRunEntity entity = new RaceRunEntity();
+            entity.setUserId(human.userId());
+            entity.setRoomCode(room.roomCode());
+            entity.setDisplayName(human.displayName());
+            entity.setAvatarId(human.avatarId());
+            entity.setPassageId(passage.id());
+            entity.setPassageTitle(passage.title());
+            entity.setMode(passage.mode());
+            entity.setSabotageEnabled(room.sabotageEnabled());
+            entity.setWpm(human.currentWpm(human.finishTimeMs()));
+            entity.setAccuracy(human.accuracy());
+            entity.setFinishTimeMs(human.finishTimeMs());
+            entity.setGhostTimelineJson(jsonMapper.writeValueAsString(human.ghostTimeline()));
+            entity.setCreatedAt(Instant.now());
+            repository.save(entity);
+        } catch (Exception e) {
+            System.err.println("Failed to persist run for " + human.displayName() + ": " + e.getMessage());
         }
     }
 
@@ -81,22 +80,42 @@ public class RacePersistenceService {
             return Optional.empty();
         }
         return repository.findFirstByPassageIdOrderByFinishTimeMsAsc(passage.id())
-                .flatMap(entity -> toGhostRacer(entity, passage));
+                .flatMap(entity -> toGhostRacer(entity, passage, "ghost_rec_" + entity.getId(), entity.getDisplayName() + " (Record)", "ghost"));
     }
 
-    private Optional<GhostRacer> toGhostRacer(RaceRunEntity entity, Passage passage) {
+    public Optional<GhostRacer> loadPersonalBestGhost(Passage passage, Long userId, String displayName) {
+        if (passage.id() <= 0) {
+            return Optional.empty();
+        }
+        Optional<RaceRunEntity> best = Optional.empty();
+        if (userId != null) {
+            best = repository.findFirstByPassageIdAndUserIdOrderByFinishTimeMsAsc(passage.id(), userId);
+        }
+        if (best.isEmpty() && displayName != null && !displayName.isBlank()) {
+            best = repository.findFirstByPassageIdAndDisplayNameIgnoreCaseOrderByFinishTimeMsAsc(passage.id(), displayName.trim());
+        }
+        return best.flatMap(entity -> toGhostRacer(entity, passage, "ghost_pb_" + entity.getId(), entity.getDisplayName() + " (PB)", "ghost_pb"));
+    }
+
+    private Optional<GhostRacer> toGhostRacer(
+            RaceRunEntity entity,
+            Passage passage,
+            String ghostId,
+            String label,
+            String avatarId
+    ) {
         try {
             GhostStep[] steps = jsonMapper.readValue(entity.getGhostTimelineJson(), GhostStep[].class);
-            GhostRacer ghost = new GhostRacer(
-                    "ghost_" + entity.getId(),
-                    entity.getDisplayName(),
+            return Optional.of(new GhostRacer(
+                    ghostId,
+                    label,
+                    avatarId,
                     Arrays.asList(steps),
                     passage.words(),
                     entity.getWpm(),
                     entity.getAccuracy(),
                     entity.getFinishTimeMs()
-            );
-            return Optional.of(ghost);
+            ));
         } catch (Exception e) {
             System.err.println("Failed to deserialize ghost timeline: " + e.getMessage());
             return Optional.empty();
