@@ -4,7 +4,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class RacerEffects {
 
-    public static final int STREAK_REQUIRED = 12;
+    public static final int STREAK_REQUIRED = 7;
 
     private static final String[] DETOUR_WORDS = {
             "bypass", "reroute", "unblock", "detour", "override", "recover"

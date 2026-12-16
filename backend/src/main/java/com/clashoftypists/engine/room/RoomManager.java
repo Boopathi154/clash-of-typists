@@ -3,6 +3,7 @@ package com.clashoftypists.engine.room;
 import com.clashoftypists.engine.passage.Passage;
 import com.clashoftypists.persistence.PassageService;
 import com.clashoftypists.persistence.RacePersistenceService;
+import com.clashoftypists.persistence.RedisRaceService;
 import com.clashoftypists.ws.dto.WsEnvelope;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
@@ -26,10 +27,16 @@ public class RoomManager {
     private final Object quickPlayLock = new Object();
     private final PassageService passageService;
     private final RacePersistenceService persistenceService;
+    private final RedisRaceService redisRaceService;
 
-    public RoomManager(PassageService passageService, RacePersistenceService persistenceService) {
+    public RoomManager(
+            PassageService passageService,
+            RacePersistenceService persistenceService,
+            RedisRaceService redisRaceService
+    ) {
         this.passageService = passageService;
         this.persistenceService = persistenceService;
+        this.redisRaceService = redisRaceService;
     }
 
     public RaceRoom createRoom(
@@ -67,6 +74,7 @@ public class RoomManager {
                 () -> removeRoom(code)
         );
         rooms.put(code, room);
+        redisRaceService.upsertRoomTtl(code, normalizedMode, "WAITING", publicRoom, 1);
         return room;
     }
 
@@ -105,7 +113,9 @@ public class RoomManager {
 
     public void removeRoom(String roomCode) {
         if (roomCode != null) {
-            rooms.remove(roomCode.trim().toUpperCase());
+            String normalized = roomCode.trim().toUpperCase();
+            rooms.remove(normalized);
+            redisRaceService.deleteRoomKey(normalized);
         }
     }
 

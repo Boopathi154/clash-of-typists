@@ -1,8 +1,12 @@
 package com.clashoftypists.engine.racer;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 
 public class GhostRacer implements Racer {
+
+    private record CharSample(long ms, int chars) {}
 
     private final String id;
     private final String displayName;
@@ -13,9 +17,11 @@ public class GhostRacer implements Racer {
     private final double recordedAccuracy;
     private final long recordedFinishTimeMs;
     private final RacerEffects effects = new RacerEffects();
+    private final Deque<CharSample> rollingSamples = new ArrayDeque<>();
 
     private int currentWordIndex = 0;
     private int completedChars = 0;
+    private int peakWpm = 0;
     private Long finishTimeMs = null;
 
     public GhostRacer(
@@ -36,6 +42,7 @@ public class GhostRacer implements Racer {
         this.recordedWpm = recordedWpm;
         this.recordedAccuracy = recordedAccuracy;
         this.recordedFinishTimeMs = Math.max(1L, recordedFinishTimeMs);
+        this.rollingSamples.addLast(new CharSample(0L, 0));
     }
 
     @Override
@@ -52,6 +59,18 @@ public class GhostRacer implements Racer {
                     : 5;
             completedChars += wordLen + 1;
             currentWordIndex++;
+        }
+
+        rollingSamples.addLast(new CharSample(elapsedMs, completedChars));
+        while (rollingSamples.size() > 1 && elapsedMs - rollingSamples.peekFirst().ms() > 3000L) {
+            rollingSamples.removeFirst();
+        }
+        CharSample oldest = rollingSamples.peekFirst();
+        if (oldest != null && elapsedMs - oldest.ms() >= 1000L) {
+            int deltaChars = completedChars - oldest.chars();
+            double mins = (elapsedMs - oldest.ms()) / 60_000.0;
+            int rolling = (int) Math.round((deltaChars / 5.0) / mins);
+            peakWpm = Math.max(peakWpm, Math.min(280, rolling));
         }
 
         if (currentWordIndex >= totalWords || elapsedMs >= recordedFinishTimeMs) {
@@ -100,6 +119,11 @@ public class GhostRacer implements Racer {
         }
         double minutes = elapsedMs / 60_000.0;
         return (int) Math.round((completedChars / 5.0) / minutes);
+    }
+
+    @Override
+    public synchronized int peakWpm() {
+        return Math.max(peakWpm, recordedWpm);
     }
 
     @Override

@@ -9,7 +9,10 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
@@ -40,10 +43,12 @@ public class RacePersistenceService {
     ) {}
 
     private final RaceRunRepository repository;
+    private final RedisRaceService redisRaceService;
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
-    public RacePersistenceService(RaceRunRepository repository) {
+    public RacePersistenceService(RaceRunRepository repository, RedisRaceService redisRaceService) {
         this.repository = repository;
+        this.redisRaceService = redisRaceService;
     }
 
     public void saveSingleHuman(RaceRoom room, HumanRacer human) {
@@ -70,6 +75,14 @@ public class RacePersistenceService {
             entity.setGhostTimelineJson(jsonMapper.writeValueAsString(human.ghostTimeline()));
             entity.setCreatedAt(Instant.now());
             repository.save(entity);
+
+            redisRaceService.recordDailyScore(
+                    entity.getDisplayName(),
+                    entity.getAvatarId(),
+                    entity.getWpm(),
+                    entity.getPassageTitle(),
+                    entity.getMode()
+            );
         } catch (Exception e) {
             System.err.println("Failed to persist run for " + human.displayName() + ": " + e.getMessage());
         }
@@ -127,6 +140,30 @@ public class RacePersistenceService {
                 ? repository.findTop10ByOrderByWpmDescFinishTimeMsAsc()
                 : repository.findTop10ByModeIgnoreCaseOrderByWpmDescFinishTimeMsAsc(mode.trim());
         return runs.stream().map(this::toEntry).toList();
+    }
+
+    public List<RedisRaceService.DailyLeaderboardEntry> getDailyLeaderboard() {
+        List<RedisRaceService.DailyLeaderboardEntry> fromRedis = redisRaceService.getDailyTopWpm(10);
+        if (fromRedis != null) {
+            return fromRedis;
+        }
+        Instant startOfDay = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
+        List<RaceRunEntity> dbRuns = repository.findTop10ByCreatedAtAfterOrderByWpmDescFinishTimeMsAsc(startOfDay);
+        LinkedHashMap<String, RedisRaceService.DailyLeaderboardEntry> bestByPlayer = new LinkedHashMap<>();
+        for (RaceRunEntity e : dbRuns) {
+            bestByPlayer.putIfAbsent(
+                    e.getDisplayName().toLowerCase(),
+                    new RedisRaceService.DailyLeaderboardEntry(
+                            e.getDisplayName(),
+                            e.getAvatarId(),
+                            e.getWpm(),
+                            e.getPassageTitle(),
+                            e.getMode(),
+                            "DATABASE"
+                    )
+            );
+        }
+        return List.copyOf(bestByPlayer.values());
     }
 
     public PlayerProfile getPlayerProfile(String displayName) {

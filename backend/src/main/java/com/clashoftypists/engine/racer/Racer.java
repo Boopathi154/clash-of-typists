@@ -16,5 +16,7 @@ public interface Racer {
     RacerEffects effects();
     default boolean isFlagged() { return false; }
     default int clutchDodges() { return effects().clutchDodges(); }
+    default int peakWpm() { return 0; }
+
     void onTick(long elapsedMs, int totalWords);
 }

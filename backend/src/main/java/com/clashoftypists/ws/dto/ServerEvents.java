@@ -17,6 +17,7 @@ public final class ServerEvents {
             int wordIndex,
             double progress,
             int wpm,
+            int peakWpm,
             double accuracy,
             boolean finished,
             Long finishTimeMs,
@@ -32,6 +33,7 @@ public final class ServerEvents {
             int clutchDodges,
             boolean flagged
     ) {}
+
 
     public record WpmPoint(double timeSec, int wpm) {}
 

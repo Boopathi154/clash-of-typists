@@ -1,9 +1,13 @@
 package com.clashoftypists.engine.racer;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class BotRacer implements Racer {
+
+    private record CharSample(long ms, int chars) {}
 
     private static final double CODE_MODE_MULTIPLIER = 0.70;
 
@@ -17,12 +21,14 @@ public class BotRacer implements Racer {
     private final double baseTargetWpm;
     private final double phaseOffset;
     private final RacerEffects effects = new RacerEffects();
+    private final Deque<CharSample> rollingSamples = new ArrayDeque<>();
 
     private int currentWordIndex = 0;
     private int completedChars = 0;
     private int totalTypos = 0;
     private double charBucket = 0.0;
     private long lastTickMs = 0L;
+    private int peakWpm = 0;
     private Long finishTimeMs = null;
 
     public BotRacer(
@@ -42,6 +48,7 @@ public class BotRacer implements Racer {
         this.codeMode = codeMode;
         this.baseTargetWpm = ThreadLocalRandom.current().nextInt(personality.minWpm(), personality.maxWpm() + 1);
         this.phaseOffset = ThreadLocalRandom.current().nextDouble(0, Math.PI * 2);
+        this.rollingSamples.addLast(new CharSample(0L, 0));
     }
 
     @Override
@@ -107,6 +114,18 @@ public class BotRacer implements Racer {
                 break;
             }
         }
+
+        rollingSamples.addLast(new CharSample(elapsedMs, completedChars));
+        while (rollingSamples.size() > 1 && elapsedMs - rollingSamples.peekFirst().ms() > 3000L) {
+            rollingSamples.removeFirst();
+        }
+        CharSample oldest = rollingSamples.peekFirst();
+        if (oldest != null && elapsedMs - oldest.ms() >= 1000L) {
+            int deltaChars = completedChars - oldest.chars();
+            double mins = (elapsedMs - oldest.ms()) / 60_000.0;
+            int rolling = (int) Math.round((deltaChars / 5.0) / mins);
+            peakWpm = Math.max(peakWpm, Math.min(280, rolling));
+        }
     }
 
     @Override
@@ -141,6 +160,11 @@ public class BotRacer implements Racer {
         }
         double minutes = effectiveTimeMs / 60_000.0;
         return (int) Math.round((completedChars / 5.0) / minutes);
+    }
+
+    @Override
+    public synchronized int peakWpm() {
+        return Math.max(peakWpm, currentWpm(lastTickMs));
     }
 
     @Override

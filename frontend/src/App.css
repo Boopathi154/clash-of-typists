@@ -181,4 +181,12 @@
     right: 0;
     border-right-color: var(--border);
   }
+
+  .peak-wpm-cell {
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+
+
 }

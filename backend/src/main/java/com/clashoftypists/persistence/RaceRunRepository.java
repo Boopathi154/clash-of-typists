@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
 import java.util.Optional;
+import java.time.Instant;
 
 public interface RaceRunRepository extends JpaRepository<RaceRunEntity, Long> {
 
@@ -18,4 +19,7 @@ public interface RaceRunRepository extends JpaRepository<RaceRunEntity, Long> {
     Optional<RaceRunEntity> findFirstByPassageIdAndDisplayNameIgnoreCaseOrderByFinishTimeMsAsc(int passageId, String displayName);
 
     List<RaceRunEntity> findTop10ByDisplayNameIgnoreCaseOrderByCreatedAtDesc(String displayName);
+
+    List<RaceRunEntity> findTop10ByCreatedAtAfterOrderByWpmDescFinishTimeMsAsc(Instant since);
+
 }

@@ -31,6 +31,7 @@ public class HumanRacer implements Racer {
     private boolean persisted = false;
     private Long finishTimeMs = null;
     private List<Integer> secondBuckets = List.of();
+    private int peakWpm = 0;
 
     public HumanRacer(String id, Long userId, String displayName, String avatarId) {
         this.id = id;
@@ -60,6 +61,10 @@ public class HumanRacer implements Racer {
         ghostSteps.add(new GhostStep(wordIndex, serverElapsedMs));
         wordStats.add(new WordTelemetry(wordIndex, dtMs, safeTypos));
 
+        if (serverElapsedMs >= 1000L) {
+            peakWpm = Math.max(peakWpm, Math.min(280, currentWpm(serverElapsedMs)));
+        }
+
         if (currentWordIndex >= 6 && currentWpm(serverElapsedMs) > MAX_PLAUSIBLE_WPM) {
             flagged = true;
         }
@@ -81,6 +86,16 @@ public class HumanRacer implements Racer {
         // Sanity check: ignore tampered/empty arrays that wildly exceed actual passage characters
         if (totalBucketChars > 0 && totalBucketChars <= completedChars + 40) {
             this.secondBuckets = List.copyOf(buckets);
+        }
+    }
+
+    public synchronized void refreshPeakWpm(List<String> passageWords) {
+        int seriesMax = buildRollingWpmSeries(passageWords).stream()
+                .mapToInt(ServerEvents.WpmPoint::wpm)
+                .max()
+                .orElse(0);
+        if (seriesMax > 0) {
+            this.peakWpm = seriesMax;
         }
     }
 
@@ -212,6 +227,11 @@ public class HumanRacer implements Racer {
         }
         double minutes = effectiveTimeMs / 60_000.0;
         return (int) Math.round((completedChars / 5.0) / minutes);
+    }
+
+    @Override
+    public synchronized int peakWpm() {
+        return peakWpm;
     }
 
     @Override

@@ -388,6 +388,8 @@ public class RaceRoom {
         evaluateTrapForRacer(human, serverElapsedMs);
 
         if (human.isFinished()) {
+            human.refreshPeakWpm(words);
+
             if (onHumanFinished != null) {
                 onHumanFinished.accept(this, human);
             }
@@ -672,6 +674,7 @@ public class RaceRoom {
                 durationSum.getOrDefault(worstIdx, 0L) / cnt
         );
     }
+
     private boolean allActiveHumansFinished() {
         if (connectedHumans.isEmpty() && disconnectTimers.isEmpty()) {
             return true;
@@ -728,6 +731,7 @@ public class RaceRoom {
                     r.currentWordIndex(),
                     r.progress(totalWords),
                     r.currentWpm(elapsedMs),
+                    r.peakWpm(),
                     r.accuracy(),
                     r.isFinished(),
                     r.finishTimeMs(),
