@@ -1286,41 +1286,13 @@ button.mini-btn:hover:not(:disabled) {
 .minimap-pin {
   transition: transform 0.16s linear;
 }
-
-@media (max-width: 900px) {
-  .race-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .minimap-card {
-    position: static;
-  }
-
-  .minimap-svg {
-    max-height: 360px;
-  }
-
-  .profile-summary {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .telemetry-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 640px) {
-  .actions-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* Daily Challenge Card & Badge */
 .daily-challenge-box {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
+  flex-wrap: wrap;
   padding: 16px 18px;
   margin-bottom: 14px;
   border-radius: 12px;
@@ -1359,6 +1331,7 @@ button.mini-btn:hover:not(:disabled) {
 .daily-btn:hover:not(:disabled) {
   filter: brightness(1.08);
 }
+
 .daily-challenge-box.completed {
   border-color: rgba(148, 163, 184, 0.25);
   background: rgba(30, 41, 59, 0.45);
@@ -1376,9 +1349,182 @@ button.mini-btn:hover:not(:disabled) {
   color: #e2e8f0;
 }
 
-
 .badge.daily {
   background: rgba(245, 158, 11, 0.2);
   border: 1px solid rgba(251, 146, 60, 0.5);
   color: #fdba74;
+}
+
+.kbd-hint {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  opacity: 0.85;
+}
+
+/* Global wrap & overflow safeguards (clip keeps position:sticky working) */
+body {
+  overflow-x: clip;
+}
+
+.stats-tabs,
+.filter-pills,
+.trap-fuse-banner {
+  flex-wrap: wrap;
+}
+
+/* Tablet & smaller laptops */
+@media (max-width: 900px) {
+  .race-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .minimap-card {
+    position: static;
+  }
+
+  .minimap-svg {
+    max-height: 320px;
+  }
+
+  .profile-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .telemetry-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Scrollable wide tables on narrow viewports */
+@media (max-width: 768px) {
+  .results-table {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .results-table th,
+  .results-table td {
+    white-space: nowrap;
+    padding: 9px 10px;
+    font-size: 0.84rem;
+  }
+
+  .stats-header {
+    align-items: flex-start;
+  }
+}
+
+/* Mobile phones */
+@media (max-width: 640px) {
+  .app {
+    padding: 14px 12px 44px;
+  }
+
+  .topbar {
+    margin-bottom: 16px;
+  }
+
+  .brand {
+    font-size: 1.3rem;
+  }
+
+  .topbar-right {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .card {
+    padding: 14px;
+    border-radius: 12px;
+  }
+
+  .field {
+    min-width: 100%;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .actions-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .daily-challenge-box,
+  .quickplay-box {
+    padding: 14px;
+  }
+
+  .daily-btn,
+  .quickplay-box button.accent {
+    width: 100%;
+    text-align: center;
+  }
+
+  .chaos-toggle {
+    padding: 12px;
+    align-items: flex-start;
+  }
+
+  .avatar-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .avatar-option {
+    padding: 7px 9px;
+    font-size: 0.82rem;
+  }
+
+  .room-code {
+    font-size: 1.1rem;
+  }
+
+  .passage-box {
+    padding: 14px 12px 20px;
+    font-size: 1rem;
+    line-height: 2.2;
+  }
+
+  .code-editor-box {
+    padding: 12px 10px 18px;
+    font-size: 0.88rem;
+    line-height: 2;
+  }
+
+  .typing-input {
+    font-size: 16px;
+    padding: 11px 12px;
+  }
+
+  .countdown-box {
+    font-size: 2.1rem;
+  }
+
+  .racer-meta {
+    flex-wrap: wrap;
+  }
+
+  .kbd-hint {
+    display: none;
+  }
+}
+
+/* Hide keyboard shortcut badges on pure touch devices */
+@media (hover: none) and (pointer: coarse) {
+  .kbd-hint {
+    display: none;
+  }
 }

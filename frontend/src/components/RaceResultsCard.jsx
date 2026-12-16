@@ -7,6 +7,7 @@ export default function RaceResultsCard({
   raceStillRunning,
   passage,
   canSpawnPassageGhost,
+  onPlayAgain,
   onGhostChallenge,
   onBackToLobby,
 }) {
@@ -88,6 +89,9 @@ export default function RaceResultsCard({
       </table>
 
       <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
+        <button className="success" onClick={onPlayAgain}>
+          ↻ Play Again <span className="kbd-hint">Enter</span>
+        </button>
         {passage && canSpawnPassageGhost && (
           <>
             <button
@@ -108,7 +112,9 @@ export default function RaceResultsCard({
             </button>
           </>
         )}
-        <button onClick={onBackToLobby}>Back to Lobby</button>
+        <button className="secondary" onClick={onBackToLobby}>
+          Back to Lobby <span className="kbd-hint">Esc</span>
+        </button>
       </div>
     </div>
   );

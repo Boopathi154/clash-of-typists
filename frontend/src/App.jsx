@@ -46,6 +46,7 @@ export default function App() {
   const wordMaxCorrectLenRef = useRef(0);
   const keyStatsRef = useRef({});
   const prevHeldPowerUpRef = useRef(null);
+  const shortcutsRef = useRef({});
 
   const [sfxMuted, setSfxMuted] = useState(() => isSfxMuted());
   const [keyStats, setKeyStats] = useState(null);
@@ -762,6 +763,59 @@ export default function App() {
     setInfoBanner("");
   }
 
+  function handlePlayAgain() {
+    if (!connected || !passage) return;
+    setError("");
+
+    const isDaily = passage.mode === "DAILY" || passage.id <= -20000000;
+    const isCustom = passage.id === 0;
+
+    if (publicRoom) {
+      sendEvent("QUICK_PLAY", {
+        displayName: displayName.trim(),
+        avatarId,
+        mode: passage.mode,
+        sabotageEnabled: roomSabotage,
+        authToken: authToken || null,
+      });
+      return;
+    }
+
+    if (isDaily) {
+      handlePlayDailyChallenge();
+      return;
+    }
+
+    if (isCustom) {
+      sendEvent("CREATE_ROOM", {
+        displayName: displayName.trim(),
+        avatarId,
+        mode: passage.mode,
+        sabotageEnabled: roomSabotage,
+        passageId: null,
+        spawnRecordGhost: false,
+        ghostType: null,
+        customTitle: passage.title,
+        customContent: passage.content,
+        authToken: authToken || null,
+      });
+      return;
+    }
+
+    sendEvent("CREATE_ROOM", {
+      displayName: displayName.trim(),
+      avatarId,
+      mode: passage.mode,
+      sabotageEnabled: roomSabotage,
+      passageId: null,
+      spawnRecordGhost: false,
+      ghostType: null,
+      customTitle: null,
+      customContent: null,
+      authToken: authToken || null,
+    });
+  }
+
   function emitWordCheckpoint(wordIdx) {
     sendEvent("WORD_CHECKPOINT", {
       wordIndex: wordIdx,
@@ -937,6 +991,61 @@ export default function App() {
   const streakPercent = heldPowerUp
     ? 100
     : Math.min(100, Math.round((cleanStreak / STREAK_TARGET) * 100));
+
+  shortcutsRef.current = {
+    authModalOpen,
+    phase,
+    isHost,
+    publicRoom,
+    connected,
+    closeAuth: () => setAuthModalOpen(false),
+    startRace: handleStartRace,
+    playAgain: handlePlayAgain,
+    backToLobby: handleBackToLobby,
+  };
+
+  useEffect(() => {
+    function onGlobalKeyDown(e) {
+      const s = shortcutsRef.current;
+
+      if (e.key === "Escape") {
+        if (s.authModalOpen) {
+          e.preventDefault();
+          s.closeAuth();
+          return;
+        }
+        if (s.phase === "WAITING" || s.phase === "FINISHED") {
+          e.preventDefault();
+          s.backToLobby();
+        }
+        return;
+      }
+
+      if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = e.target?.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          tag === "BUTTON"
+        ) {
+          return;
+        }
+        if (!s.connected || s.authModalOpen) return;
+
+        if (s.phase === "WAITING" && !s.publicRoom && s.isHost) {
+          e.preventDefault();
+          s.startRace();
+        } else if (s.phase === "FINISHED") {
+          e.preventDefault();
+          s.playAgain();
+        }
+      }
+    }
+
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, []);
 
   return (
     <div className="app">
@@ -1141,6 +1250,7 @@ export default function App() {
                   raceStillRunning={raceStillRunning}
                   passage={passage}
                   canSpawnPassageGhost={canSpawnPassageGhost}
+                  onPlayAgain={handlePlayAgain}
                   onGhostChallenge={handleGhostChallenge}
                   onBackToLobby={handleBackToLobby}
                 />
