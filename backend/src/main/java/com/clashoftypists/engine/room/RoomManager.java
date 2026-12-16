@@ -44,12 +44,12 @@ public class RoomManager {
             boolean sabotageEnabled,
             boolean publicRoom,
             Integer requestedPassageId,
-            Passage customPassage,
+            Passage overridePassage,
             BiConsumer<String, WsEnvelope> broadcaster
     ) {
         Passage passage;
-        if (customPassage != null) {
-            passage = customPassage;
+        if (overridePassage != null) {
+            passage = overridePassage;
         } else if (requestedPassageId != null) {
             Passage found = passageService.findById(requestedPassageId);
             passage = (found != null) ? found : passageService.randomForMode(mode);
@@ -120,7 +120,7 @@ public class RoomManager {
     }
 
     private String normalizeMode(String mode) {
-        return (mode == null || mode.isBlank()) ? "ENGLISH" : mode.trim().toUpperCase();
+        return (mode == null || mode.isBlank()) ? "QUOTES" : mode.trim().toUpperCase();
     }
 
     private String generateUniqueCode() {

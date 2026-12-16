@@ -6,7 +6,7 @@ export default function RaceResultsCard({
   myRacer,
   raceStillRunning,
   passage,
-  isCustomPassage,
+  canSpawnPassageGhost,
   onGhostChallenge,
   onBackToLobby,
 }) {
@@ -88,7 +88,7 @@ export default function RaceResultsCard({
       </table>
 
       <div style={{ marginTop: "16px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
-        {passage && !isCustomPassage && (
+        {passage && canSpawnPassageGhost && (
           <>
             <button
               className="ghost-btn"

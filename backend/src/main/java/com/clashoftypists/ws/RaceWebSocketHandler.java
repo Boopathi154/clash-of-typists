@@ -36,6 +36,7 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private final JwtService jwtService;
     private final JsonMapper jsonMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build();
 
     public RaceWebSocketHandler(
@@ -93,12 +94,27 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
     private void handleCreateRoom(WebSocketSession session, JsonNode payloadNode) {
         ClientEvents.CreateRoom req = (payloadNode != null && !payloadNode.isNull())
                 ? jsonMapper.treeToValue(payloadNode, ClientEvents.CreateRoom.class)
-                : new ClientEvents.CreateRoom(null, null, "ENGLISH", false, null, false, null, null, null, null);
+                : new ClientEvents.CreateRoom(null, null, "QUOTES", false, null, false, null, null, null, null);
 
-        Passage customPassage = null;
-        if (req.customContent() != null && !req.customContent().isBlank()) {
+        Long ghostRunId = (payloadNode != null && payloadNode.hasNonNull("ghostRunId"))
+                ? payloadNode.get("ghostRunId").asLong()
+                : null;
+
+        Passage overridePassage = null;
+        GhostRacer preloadedGhost = null;
+
+        if (ghostRunId != null) {
+            Optional<RacePersistenceService.GhostChallengeBundle> bundle =
+                    persistenceService.loadGhostChallengeByRunId(ghostRunId);
+            if (bundle.isEmpty()) {
+                sendError(session, "GHOST_NOT_FOUND", "That ghost replay is no longer available (outside Top 250 or expired).");
+                return;
+            }
+            overridePassage = bundle.get().passage();
+            preloadedGhost = bundle.get().ghost();
+        } else if (req.customContent() != null && !req.customContent().isBlank()) {
             try {
-                customPassage = passageService.buildCustomPassage(req.mode(), req.customTitle(), req.customContent());
+                overridePassage = passageService.buildCustomPassage(req.mode(), req.customTitle(), req.customContent());
             } catch (IllegalArgumentException ex) {
                 sendError(session, "INVALID_CUSTOM_PASSAGE", ex.getMessage());
                 return;
@@ -115,12 +131,14 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
                 req.sabotageEnabled(),
                 false,
                 req.passageId(),
-                customPassage,
+                overridePassage,
                 sessionRegistry::broadcastToRoom
         );
         room.addHuman(playerId, id.userId(), id.displayName(), id.avatarId());
 
-        if (req.spawnRecordGhost() && customPassage == null) {
+        if (preloadedGhost != null) {
+            room.addGhost(null, preloadedGhost, false);
+        } else if (req.spawnRecordGhost() && overridePassage == null) {
             boolean wantPb = "PB".equalsIgnoreCase(req.ghostType());
             Optional<GhostRacer> maybeGhost = wantPb
                     ? persistenceService.loadPersonalBestGhost(room.passage(), id.userId(), id.displayName())
@@ -254,8 +272,8 @@ public class RaceWebSocketHandler extends TextWebSocketHandler {
             sendError(session, "ROOM_NOT_FOUND", "Room no longer exists");
             return;
         }
-        if (room.passage().id() <= 0) {
-            sendError(session, "NO_GHOST_CUSTOM", "Ghosts are only available on official curated passages.");
+        if (room.passage().isCustom() || (room.passage().isGenerated() && !room.passage().isDaily())) {
+            sendError(session, "NO_GHOST_CUSTOM", "Lobby ghosts are available on Daily Challenge and curated Code passages. Race Dynamic/Quotes ghosts from the Leaderboard!");
             return;
         }
 

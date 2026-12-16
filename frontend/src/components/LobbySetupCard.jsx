@@ -1,6 +1,12 @@
 import { PLAYER_AVATARS } from "../data/avatars";
 import { MAX_CUSTOM_CHARS, STREAK_TARGET } from "../utils/raceHelpers";
 
+const MODE_LABELS = {
+  QUOTES: "Classic Quotes",
+  DYNAMIC: "Dynamic 50-Word Sprint",
+  CODE: "Developer Code",
+};
+
 export default function LobbySetupCard({
   authUser,
   displayName,
@@ -13,6 +19,9 @@ export default function LobbySetupCard({
   onSelectAvatar,
   connected,
   onQuickPlay,
+  dailyChallenge,
+  dailyCompleted,
+  onPlayDailyChallenge,
   passages,
   selectedPassageChoice,
   setSelectedPassageChoice,
@@ -26,6 +35,14 @@ export default function LobbySetupCard({
   setJoinCode,
   onJoinRoom,
 }) {
+  const isGeneratedMode = mode === "QUOTES" || mode === "DYNAMIC";
+  const randomOptionLabel =
+    mode === "DYNAMIC"
+      ? "🎲 Fresh 50-Word Sprint (997-word pool)"
+      : mode === "QUOTES"
+      ? "🎲 Fresh Classic Quote Mix"
+      : "🎲 Random CODE Passage";
+
   return (
     <div className="card">
       <div className="field-row">
@@ -45,7 +62,8 @@ export default function LobbySetupCard({
         <div className="field">
           <label>Mode</label>
           <select value={mode} onChange={(e) => onModeChange(e.target.value)}>
-            <option value="ENGLISH">English Passage</option>
+            <option value="QUOTES">Classic Quotes</option>
+            <option value="DYNAMIC">Dynamic Sprint (50 Random Words)</option>
             <option value="CODE">Developer Code Mode (Auto-Indent)</option>
           </select>
         </div>
@@ -97,11 +115,32 @@ export default function LobbySetupCard({
         </div>
       </div>
 
+      <div className={`daily-challenge-box ${dailyCompleted ? "completed" : ""}`}>
+        <div>
+          <div className="daily-challenge-eyebrow">
+            🔥 DAILY CHALLENGE · {dailyChallenge?.utcDate || "UTC TODAY"} · PURE TYPING
+          </div>
+          <h3>{dailyChallenge?.title || "Today's Global Quote Challenge"}</h3>
+          <p>
+            {dailyChallenge
+              ? `${dailyChallenge.wordCount} words · Same hidden passage for every racer worldwide today.`
+              : "Same hidden passage for every racer worldwide today. Top scores sync live to Redis."}
+          </p>
+        </div>
+        <button
+          className={`daily-btn ${dailyCompleted ? "completed" : ""}`}
+          onClick={onPlayDailyChallenge}
+          disabled={!connected}
+        >
+          {dailyCompleted ? "✓ Completed" : "Play Daily"}
+        </button>
+      </div>
+
       <div className="quickplay-box">
         <div>
           <h3>Quick Play Matchmaking</h3>
           <p>
-            Scans 5 seconds for live racers in {mode} mode
+            Scans 5 seconds for live racers in {MODE_LABELS[mode] || mode} mode
             {lobbySabotage ? " (Sabotage ON)" : " (Pure Typing)"}, then auto-fills bots up to 4 racers.
           </p>
         </div>
@@ -114,12 +153,16 @@ export default function LobbySetupCard({
         <div className="subcard">
           <h3>Host a Private Room</h3>
           <div className="field">
-            <label>Passage ({passages.length} curated)</label>
+            <label>
+              {isGeneratedMode
+                ? "Passage Generator"
+                : `Passage (${passages.length} curated)`}
+            </label>
             <select
               value={selectedPassageChoice}
               onChange={(e) => setSelectedPassageChoice(e.target.value)}
             >
-              <option value="RANDOM">🎲 Random {mode} Passage</option>
+              <option value="RANDOM">{randomOptionLabel}</option>
               <option value="CUSTOM">✏️ Custom Text / Code...</option>
               {passages.map((p) => (
                 <option key={p.id} value={String(p.id)}>

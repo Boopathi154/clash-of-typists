@@ -37,6 +37,7 @@ import {
 
 export default function App() {
   const wsRef = useRef(null);
+  const passageRef = useRef(null);
   const inputRef = useRef(null);
   const playerIdRef = useRef("");
   const raceStartClientMsRef = useRef(0);
@@ -69,13 +70,16 @@ export default function App() {
     () => `Racer_${Math.floor(100 + Math.random() * 900)}`
   );
   const [avatarId, setAvatarId] = useState("avatar_01");
-  const [mode, setMode] = useState("ENGLISH");
+  const [mode, setMode] = useState("QUOTES");
   const [lobbySabotage, setLobbySabotage] = useState(true);
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
 
-  // Dynamic passages & custom passage state
+  // Dynamic passages, daily challenge & custom passage state
   const [passages, setPassages] = useState([]);
+  const [dailyChallenge, setDailyChallenge] = useState(null);
+  const [dailyCompleted, setDailyCompleted] = useState(false);
+
   const [selectedPassageChoice, setSelectedPassageChoice] = useState("RANDOM");
   const [customTitle, setCustomTitle] = useState("");
   const [customContent, setCustomContent] = useState("");
@@ -160,6 +164,34 @@ export default function App() {
       cancelled = true;
     };
   }, [connected, mode]);
+
+  // Fetch today's UTC Daily Challenge metadata for the lobby card
+  useEffect(() => {
+    if (!connected || phase !== "LOBBY") return;
+    let cancelled = false;
+    fetch(`${API_BASE}/api/stats/daily-challenge`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setDailyChallenge(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, phase]);
+
+  useEffect(() => {
+    passageRef.current = passage;
+  }, [passage]);
+
+  useEffect(() => {
+    if (!dailyChallenge?.utcDate) return;
+    setDailyCompleted(
+      localStorage.getItem(`cot_daily_done_${dailyChallenge.utcDate}`) === "1"
+    );
+  }, [dailyChallenge]);
 
   const fetchStats = useCallback(async () => {
     setStatsLoading(true);
@@ -341,6 +373,11 @@ export default function App() {
             setTelemetry(payload.telemetry || null);
             setKeyStats({ ...keyStatsRef.current });
             playRaceFinish();
+            if (passageRef.current?.mode === "DAILY") {
+              const todayUtc = new Date().toISOString().slice(0, 10);
+              localStorage.setItem(`cot_daily_done_${todayUtc}`, "1");
+              setDailyCompleted(true);
+            }
             setLocalFinished(true);
             setRaceStillRunning(updatedRacers.some((r) => !r.finished));
             setPhase("FINISHED");
@@ -573,6 +610,22 @@ export default function App() {
     });
   }
 
+  function handlePlayDailyChallenge() {
+    setError("");
+    sendEvent("CREATE_ROOM", {
+      displayName: displayName.trim(),
+      avatarId,
+      mode: "DAILY",
+      sabotageEnabled: false,
+      passageId: dailyChallenge?.id ?? null,
+      spawnRecordGhost: false,
+      ghostType: null,
+      customTitle: null,
+      customContent: null,
+      authToken: authToken || null,
+    });
+  }
+
   function handleCreateRoom() {
     const isCustom = selectedPassageChoice === "CUSTOM";
     if (isCustom) {
@@ -617,6 +670,23 @@ export default function App() {
       passageId: targetPassageId,
       spawnRecordGhost: true,
       ghostType,
+      customTitle: null,
+      customContent: null,
+      authToken: authToken || null,
+    });
+  }
+
+  function handleGhostRunChallenge(ghostRunId, targetMode, sabotageOn = false) {
+    setError("");
+    sendEvent("CREATE_ROOM", {
+      displayName: displayName.trim(),
+      avatarId,
+      mode: targetMode || mode,
+      sabotageEnabled: Boolean(sabotageOn),
+      passageId: null,
+      ghostRunId,
+      spawnRecordGhost: false,
+      ghostType: null,
       customTitle: null,
       customContent: null,
       authToken: authToken || null,
@@ -853,7 +923,13 @@ export default function App() {
 
   const isHost = playerId && playerId === hostId;
   const isCodeMode = passage?.mode === "CODE";
-  const isCustomPassage = Boolean(passage && passage.id <= 0);
+  const isCustomPassage = Boolean(passage && passage.id === 0);
+  const isDailyPassage = Boolean(
+    passage && (passage.mode === "DAILY" || passage.id <= -20000000)
+  );
+  const canSpawnPassageGhost = Boolean(
+    passage && (passage.id > 0 || isDailyPassage)
+  );
   const powerUpInfo = heldPowerUp ? POWERUP_META[heldPowerUp] : null;
   const hasRecordGhost = racers.some((r) => r.id.startsWith("ghost_rec_"));
   const hasPbGhost = racers.some((r) => r.id.startsWith("ghost_pb_"));
@@ -950,6 +1026,9 @@ export default function App() {
             onSelectAvatar={handleSelectAvatar}
             connected={connected}
             onQuickPlay={handleQuickPlay}
+            dailyChallenge={dailyChallenge}
+            dailyCompleted={dailyCompleted}
+            onPlayDailyChallenge={handlePlayDailyChallenge}
             passages={passages}
             selectedPassageChoice={selectedPassageChoice}
             setSelectedPassageChoice={setSelectedPassageChoice}
@@ -976,7 +1055,7 @@ export default function App() {
             displayName={displayName}
             authUser={authUser}
             onRefresh={fetchStats}
-            onGhostChallenge={handleGhostChallenge}
+            onGhostRunChallenge={handleGhostRunChallenge}
           />
         </>
       )}
@@ -993,6 +1072,7 @@ export default function App() {
               onCopyCode={handleCopyCode}
               passage={passage}
               isCustomPassage={isCustomPassage}
+              canSpawnPassageGhost={canSpawnPassageGhost}
               roomSabotage={roomSabotage}
               elapsedMs={elapsedMs}
               isHost={isHost}
@@ -1060,7 +1140,7 @@ export default function App() {
                   myRacer={myRacer}
                   raceStillRunning={raceStillRunning}
                   passage={passage}
-                  isCustomPassage={isCustomPassage}
+                  canSpawnPassageGhost={canSpawnPassageGhost}
                   onGhostChallenge={handleGhostChallenge}
                   onBackToLobby={handleBackToLobby}
                 />

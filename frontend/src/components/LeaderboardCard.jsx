@@ -12,7 +12,7 @@ export default function LeaderboardCard({
   displayName,
   authUser,
   onRefresh,
-  onGhostChallenge,
+  onGhostRunChallenge,
 }) {
   const activeName = (authUser?.username || displayName).trim();
 
@@ -38,7 +38,7 @@ export default function LeaderboardCard({
         <div className="filter-pills">
           {statsTab === "LEADERBOARD" && (
             <>
-              {["ALL", "ENGLISH", "CODE"].map((f) => (
+              {["ALL", "QUOTES", "DYNAMIC", "CODE"].map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -71,7 +71,9 @@ export default function LeaderboardCard({
       {statsTab === "LEADERBOARD" ? (
         leaderboard.length === 0 ? (
           <div className="empty-stats">
-            No saved races yet — finish your first race to claim #1 and record a playable Ghost!
+            {lbFilter === "DAILY"
+              ? "No Daily Challenge runs today yet — click Play Daily above to claim #1!"
+              : "No saved races in this category yet — finish a race to claim #1 and record a playable Ghost!"}
           </div>
         ) : (
           <table className="results-table">
@@ -89,6 +91,7 @@ export default function LeaderboardCard({
             <tbody>
               {leaderboard.map((entry, idx) => {
                 const av = getAvatar(entry.avatarId);
+                const canRaceGhost = Boolean(entry.id && entry.hasGhost !== false);
                 return (
                   <tr key={entry.id ?? `${entry.displayName}-${idx}`}>
                     <td>#{idx + 1}</td>
@@ -98,7 +101,9 @@ export default function LeaderboardCard({
                     </td>
                     <td>
                       {entry.passageTitle}{" "}
-                      <span className="badge">{entry.mode}</span>
+                      <span className={`badge ${entry.mode === "DAILY" ? "daily" : ""}`}>
+                        {entry.mode}
+                      </span>
                       {entry.sabotageEnabled && (
                         <span className="badge chaos" style={{ marginLeft: "4px" }}>
                           CHAOS
@@ -119,24 +124,19 @@ export default function LeaderboardCard({
                         : "—"}
                     </td>
                     <td>
-                      {lbFilter === "DAILY" ? (
-                        "—"
-                      ) : (
+                      {canRaceGhost ? (
                         <button
                           type="button"
                           className="mini-btn"
                           disabled={!connected}
                           onClick={() =>
-                            onGhostChallenge(
-                              entry.passageId,
-                              entry.mode,
-                              false,
-                              "RECORD"
-                            )
+                            onGhostRunChallenge(entry.id, entry.mode, false)
                           }
                         >
                           👻 Race
                         </button>
+                      ) : (
+                        <span style={{ color: "#64748b", fontSize: "0.8rem" }}>—</span>
                       )}
                     </td>
                   </tr>
@@ -186,22 +186,30 @@ export default function LeaderboardCard({
                 <tr key={run.id}>
                   <td>{run.passageTitle}</td>
                   <td>
-                    <span className="badge">{run.mode}</span>
+                    <span className={`badge ${run.mode === "DAILY" ? "daily" : ""}`}>
+                      {run.mode}
+                    </span>
                   </td>
                   <td>{run.wpm} WPM</td>
                   <td>{run.accuracy}%</td>
                   <td>{(run.finishTimeMs / 1000).toFixed(2)}s</td>
                   <td>
-                    <button
-                      type="button"
-                      className="mini-btn"
-                      disabled={!connected}
-                      onClick={() =>
-                        onGhostChallenge(run.passageId, run.mode, false, "PB")
-                      }
-                    >
-                      ⚡ PB Ghost
-                    </button>
+                    {run.hasGhost ? (
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        disabled={!connected}
+                        onClick={() =>
+                          onGhostRunChallenge(run.id, run.mode, false)
+                        }
+                      >
+                        ⚡ Race Ghost
+                      </button>
+                    ) : (
+                      <span style={{ color: "#64748b", fontSize: "0.8rem" }}>
+                        Pruned
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

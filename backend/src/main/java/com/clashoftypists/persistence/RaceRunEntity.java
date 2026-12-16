@@ -32,6 +32,9 @@ public class RaceRunEntity {
     @Column(columnDefinition = "TEXT")
     private String ghostTimelineJson;
 
+    @Column(columnDefinition = "TEXT")
+    private String snapshotText;
+
     private Instant createdAt = Instant.now();
 
     public RaceRunEntity() {}
@@ -61,6 +64,8 @@ public class RaceRunEntity {
     public void setFinishTimeMs(long finishTimeMs) { this.finishTimeMs = finishTimeMs; }
     public String getGhostTimelineJson() { return ghostTimelineJson; }
     public void setGhostTimelineJson(String ghostTimelineJson) { this.ghostTimelineJson = ghostTimelineJson; }
+    public String getSnapshotText() { return snapshotText; }
+    public void setSnapshotText(String snapshotText) { this.snapshotText = snapshotText; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

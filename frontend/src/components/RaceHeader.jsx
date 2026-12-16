@@ -7,6 +7,7 @@ export default function RaceHeader({
   onCopyCode,
   passage,
   isCustomPassage,
+  canSpawnPassageGhost,
   roomSabotage,
   elapsedMs,
   isHost,
@@ -45,7 +46,9 @@ export default function RaceHeader({
                 {copied ? "Copied!" : "Copy Code"}
               </button>
             )}
-            <span className="badge">{passage?.mode}</span>
+            <span className={`badge ${passage?.mode === "DAILY" ? "daily" : ""}`}>
+              {passage?.mode}
+            </span>
             {isCustomPassage && <span className="badge custom">CUSTOM</span>}
             {publicRoom && <span className="badge public">QUICK PLAY</span>}
             {roomSabotage && <span className="badge chaos">SABOTAGE</span>}
@@ -99,7 +102,7 @@ export default function RaceHeader({
             >
               + 🎯 ClutchBot
             </button>
-            {!isCustomPassage && (
+            {canSpawnPassageGhost && (
               <>
                 <button
                   className="ghost-btn"
